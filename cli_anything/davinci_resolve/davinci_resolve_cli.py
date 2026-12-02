@@ -539,7 +539,7 @@ def render_presets(ctx):
 @click.option("--preset")
 @click.option("--name", help="Output file name (no extension).")
 @click.option("--at-source-resolution/--no-at-source-resolution", default=None,
-              help="RenderAtSourceResolution: only for single-clip, video-only renders (Resolve 21.2.1+).")
+              help="RenderAtSourceResolution: needs render mode 'Individual clips' (Resolve 21.2.1+).")
 @click.option("--disable-sizing-blanking/--no-disable-sizing-blanking", default=None,
               help="DisableSizingAndBlankingOutput (Resolve 21.2.1+).")
 @click.option("--flat-pass", type=click.Choice(list(render.FLAT_PASS)), help="FlatPass (Resolve 21.2.1+).")
