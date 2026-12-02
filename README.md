@@ -10,6 +10,11 @@ Resolve holds all state; the CLI is a thin, stateless layer. Every command suppo
 - macOS with **DaVinci Resolve Studio** (external scripting is Studio-only).
 - In Resolve: *Preferences > System > General > External scripting using: **Local***.
 - **Python 3.10–3.13** (Resolve's `fusionscript` library does not load on 3.14).
+- Effects commands (`effects search`, `item effects ...`) need Resolve **21.1.2 or later**.
+- Remote rendering workstations, `item set-start|set-end|decompose|by-id`, `timeline by-id`, `media rename-bin` and the
+  options `render add --at-source-resolution|--disable-sizing-blanking|--flat-pass`, `media props --skip-empty`,
+  `timeline import --no-set-project-settings` need Resolve **21.2.1 or later** (not yet run against a live 21.2.1).
+  Older versions answer `error_code: "unsupported"`; `doctor` and `schema list` show what needs what.
 
 ## Install (any Mac)
 ```bash

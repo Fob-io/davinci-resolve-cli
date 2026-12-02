@@ -9,6 +9,7 @@ import click
 
 from cli_anything.davinci_resolve.core import doctor as core_doctor
 from cli_anything.davinci_resolve.core import render
+from cli_anything.davinci_resolve.utils import versions
 
 READ_ONLY = {
     "api describe", "api search", "analysis status", "analysis refresh-luts", "color export-lut", "color groups",
@@ -22,7 +23,8 @@ READ_ONLY = {
     "subs check-voice", "subs export-voice", "subs generate-status", "subs list", "subs transcribe",
     "timeline dump", "timeline export", "timeline info", "timeline inout", "timeline items", "timeline list", "timeline playhead",
     "timeline set", "timeline tracks", "timeline versions", "marker list", "status", "launch", "repl", "doctor",
-    "schema list", "schema show", "api call",  # api call has its own --yes gate for destructive methods
+    "schema list", "schema show", "render workstations", "render get-workstation", "timeline by-id", "item by-id",
+    "api call",  # api call has its own --yes gate for destructive methods
 }
 
 
@@ -54,11 +56,16 @@ def _add_dry_run(cli):
         cmd.callback = _dry_run_callback(path, cmd.callback)
 
 
+def _option_min(path, name):
+    return versions.text(versions.OPTION_MIN_VERSIONS.get((path, name)))
+
+
 def _describe(path, cmd):
     return {
         "command": path,
         "help": (cmd.help or "").strip(),
         "mutating": path not in READ_ONLY,
+        "min_version": versions.text(versions.min_version(path)),
         "params": [
             {
                 "name": p.name,
@@ -70,6 +77,7 @@ def _describe(path, cmd):
                 "default": p.default if isinstance(p.default, (str, int, float, bool)) else None,
                 "choices": list(p.type.choices) if isinstance(p.type, click.Choice) else None,
                 "help": getattr(p, "help", None),
+                "min_version": _option_min(path, p.name),
             }
             for p in cmd.params if p.name != "help"
         ],
@@ -95,7 +103,8 @@ def register(cli, run, emit):
     @click.pass_context
     def schema_list(ctx):
         """Every command with its one-line help and whether it changes anything."""
-        emit(ctx, [{"command": p, "mutating": p not in READ_ONLY, "help": (c.help or "").strip().split("\n")[0]}
+        emit(ctx, [{"command": p, "mutating": p not in READ_ONLY,
+                    "min_version": versions.text(versions.min_version(p)), "help": (c.help or "").strip().split("\n")[0]}
                    for p, c in _walk(cli)])
 
     @schema.command("show")

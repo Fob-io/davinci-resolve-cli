@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 
+from cli_anything.davinci_resolve.utils import versions
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, connect, script_api_dir
 
 _SCRIPT_LIB = "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/Fusion/fusionscript.so"
@@ -43,6 +44,13 @@ def _probe(timeout=20):
         return out.stderr.strip() or "status failed"
 
 
+def _version_check(resolve):
+    missing = versions.unavailable(resolve)
+    running = versions.text(versions.running_version(resolve)) or "unreadable"
+    detail = f"running {running}: " + (f"unavailable: {', '.join(missing)}" if missing else "every command available")
+    return _check("version support", not missing, detail, "Update DaVinci Resolve to use them", required=False)
+
+
 def _resolve_checks():
     problem = _probe()
     if problem is None:
@@ -63,7 +71,8 @@ def _resolve_checks():
               _check("responsive", resolve.GetCurrentPage() is not None, "current page readable",
                      "page is None: a dialog is probably open in Resolve (e.g. 'project was modified, reload'); close it", required=False),
               _check("studio edition", "studio" in (resolve.GetProductName() or "").lower(),
-                     "external scripting needs Studio", "Free edition cannot be driven from outside", required=False)]
+                     "external scripting needs Studio", "Free edition cannot be driven from outside", required=False),
+              _version_check(resolve)]
     return checks, True
 
 

@@ -478,3 +478,311 @@ class TestColorAndApiReceivers:
         item.GetNodeGraph.assert_called_with(2)
         proj.GetGallery.return_value.GetCurrentStillAlbum.return_value.GetStills.return_value = []
         assert api.call(resolve, "GalleryStillAlbum.GetStills", [], {})["result"] == []
+
+
+# ---- version gating and Resolve 21.2.1 -------------------------------------------
+import json
+
+from click.testing import CliRunner
+
+from cli_anything.davinci_resolve import davinci_resolve_cli as root
+from cli_anything.davinci_resolve.core import effects, library, titem
+from cli_anything.davinci_resolve.utils import versions
+
+VERSIONS = {"21.1.1": [21, 1, 1, 5, ""], "21.2.0": [21, 2, 0, 6, ""], "21.2.1": [21, 2, 1, 7, ""], "22.0": [22, 0, 0, 1, ""]}
+
+
+class Bridge:
+    """Like the scripting bridge: an unknown method reads as None. Records every call."""
+
+    def __init__(self, log=None, **methods):
+        self.log = [] if log is None else log
+        self._methods = methods
+
+    def __getattr__(self, name):
+        if name.startswith("_") or name not in self._methods:
+            return None
+        impl = self._methods[name]
+
+        def call(*args):
+            self.log.append((name, args))
+            return impl(*args) if callable(impl) else impl
+        return call
+
+
+def bridge(version="21.2.1", project=None, manager=None, **methods):
+    manager = manager or Bridge(GetCurrentProject=project)
+    return Bridge(GetVersion=VERSIONS[version], GetProjectManager=manager, **methods)
+
+
+def invoke(monkeypatch, resolve, *args):
+    monkeypatch.setattr(root, "connect", lambda: resolve)
+    out = CliRunner().invoke(root.cli, ["--json", *args], obj={})
+    return out.exit_code, json.loads(out.stdout)
+
+
+class Item(Bridge):
+    def __init__(self, uid, start, end, name=None, linked=(), **extra):
+        self.pos = [start, end]
+        super().__init__(GetUniqueId=uid, GetName=name or uid, GetStart=lambda *a: self.pos[0],
+                         GetEnd=lambda *a: self.pos[1], GetLinkedItems=lambda: list(linked),
+                         SetStart=lambda f, *a: self.pos.__setitem__(0, f) or True,
+                         SetEnd=lambda f, *a: self.pos.__setitem__(1, f) or True, **extra)
+
+
+def timeline_of(tracks):
+    return Bridge(GetTrackCount=lambda t: len(tracks.get(t, [])), GetItemListInTrack=lambda t, n: tracks[t][n - 1],
+                  GetName="T")
+
+
+def with_timeline(tl, version="21.2.1"):
+    return bridge(version, project=Bridge(GetCurrentTimeline=tl, GetTimelineCount=0))
+
+
+class TestVersions:
+    @pytest.mark.parametrize("name,expected", [("21.1.1", (21, 1, 1)), ("21.2.0", (21, 2, 0)),
+                                               ("21.2.1", (21, 2, 1)), ("22.0", (22, 0, 0))])
+    def test_running(self, name, expected):
+        assert versions.running_version(bridge(name)) == expected
+
+    def test_string_fallback_and_unreadable(self):
+        assert versions.running_version(Bridge(GetVersionString="21.2.1b.7")) == (21, 2, 1)
+        assert versions.running_version(Bridge(GetVersionString="22.0")) == (22, 0, 0)
+        assert versions.running_version(Bridge()) is None
+
+    def test_none_method_is_not_a_method(self):
+        assert hasattr(Bridge(), "Nope") and not versions.has_method(Bridge(), "Nope")
+        with pytest.raises(ResolveError) as e:
+            versions.method([None, Bridge()], "Nope", "x")
+        assert e.value.code == "unsupported"
+
+    @pytest.mark.parametrize("name,ok", [("21.1.1", False), ("21.2.0", False), ("21.2.1", True), ("22.0", True)])
+    def test_command_gate(self, monkeypatch, name, ok):
+        project = Bridge(GetRemoteRenderingWorkstations=["mac-2"])
+        code, data = invoke(monkeypatch, bridge(name, project=project), "render", "workstations")
+        if ok:
+            assert (code, data) == (0, {"workstations": ["mac-2"]})
+        else:
+            assert code == 1 and data["error_code"] == "unsupported"
+            assert "21.2.1" in data["error"] and name in data["error"] and data["hint"]
+            assert project.log == []
+
+    def test_right_version_missing_method(self, monkeypatch):
+        code, data = invoke(monkeypatch, bridge(project=Bridge()), "render", "workstations")
+        assert code == 1 and data["error_code"] == "unsupported"
+
+    @pytest.mark.parametrize("args", [("effects", "search", "blur"),
+                                      ("item", "effects", "list", "--item", "1")])
+    def test_effects_need_21_1_2(self, monkeypatch, args):
+        code, data = invoke(monkeypatch, bridge("21.1.1"), *args)
+        assert code == 1 and data["error_code"] == "unsupported" and "21.1.2" in data["error"]
+
+    def test_effects_search_on_21_2(self, monkeypatch):
+        code, data = invoke(monkeypatch, bridge("21.2.0", GetEffectsList=[]), "effects", "search", "blur")
+        assert code == 0 and data["total"] == 0
+
+    def test_unexpected_exception_is_internal(self, monkeypatch):
+        def boom():
+            raise TypeError("'NoneType' object is not callable")
+        code, data = invoke(monkeypatch, bridge(GetEffectsList=boom), "effects", "search", "x")
+        assert code == 1 and data["error_code"] == "internal" and "NoneType" in data["error"]
+
+    def test_unexpected_exception_text_mode(self, monkeypatch):
+        monkeypatch.setattr(root, "connect", lambda: bridge(GetEffectsList=lambda: 1 / 0))
+        out = CliRunner().invoke(root.cli, ["effects", "search", "x"], obj={})
+        assert out.exit_code == 1 and "ZeroDivisionError" in out.output and "Traceback" not in out.output
+
+    def test_command_path_ignores_program_name(self, monkeypatch):
+        monkeypatch.setattr(root, "connect", lambda: bridge("21.2.0"))
+        out = CliRunner().invoke(root.cli, ["--json", "render", "workstations"], obj={},
+                                 prog_name="python -m cli_anything.davinci_resolve")
+        assert json.loads(out.stdout)["error_code"] == "unsupported"
+
+    def test_schema_and_doctor_data(self, monkeypatch):
+        code, data = invoke(monkeypatch, None, "schema", "show", "item", "effects", "add")
+        assert data["min_version"] == "21.1.2"
+        _, data = invoke(monkeypatch, None, "schema", "show", "render", "add")
+        assert data["min_version"] is None
+        assert {p["name"]: p["min_version"] for p in data["params"]}["flat_pass"] == "21.2.1"
+        assert any(r.startswith("item decompose") for r in versions.unavailable(bridge("21.2.0")))
+        assert versions.unavailable(bridge("22.0")) == []
+
+    def test_launch_default(self):
+        assert root.cli.commands["launch"].params[0].default == 180
+
+
+OLD_DB = {"DbType": "Disk", "DbName": "Local Database"}
+NEW_DB = {"ProjectLibraryType": "Local", "ProjectLibraryName": "Local Database"}
+
+
+class TestDatabases:
+    @pytest.mark.parametrize("methods", [
+        dict(GetCurrentDatabase=OLD_DB, GetDatabaseList=[OLD_DB], SetCurrentDatabase=True),
+        dict(GetCurrentProjectLibrary=NEW_DB, GetProjectLibraryList=[NEW_DB], SetCurrentProjectLibrary=True),
+    ])
+    def test_same_shape_both_generations(self, methods):
+        manager = Bridge(**methods)
+        resolve = Bridge(GetProjectManager=manager)
+        assert library.database_use(resolve, "Local Database") == {"current": OLD_DB, "databases": [OLD_DB]}
+        setter = next(n for n in methods if n.startswith("Set"))
+        sent = next(a for n, a in manager.log if n == setter)
+        assert sent == (methods[setter.replace("SetCurrentDatabase", "GetCurrentDatabase")
+                               .replace("SetCurrentProjectLibrary", "GetCurrentProjectLibrary")],)
+
+    def test_network_and_cloud_types(self):
+        assert library._db_row({"ProjectLibraryType": "Network", "ProjectLibraryName": "n", "IpAddress": "1.2.3.4"}) == \
+            {"DbType": "PostgreSQL", "DbName": "n", "IpAddress": "1.2.3.4"}
+        assert library._db_row({"ProjectLibraryType": "Cloud", "ProjectLibraryName": "c"})["DbType"] == "Cloud"
+
+    def test_neither_generation(self):
+        with pytest.raises(ResolveError) as e:
+            library.databases(Bridge(GetProjectManager=Bridge()))
+        assert e.value.code == "unsupported"
+
+
+class TestRender2121:
+    def project(self):
+        state = {"ws": ""}
+        return Bridge(GetRenderPresetList=[], SetRenderSettings=True, AddRenderJob="j1", GetRenderJobList=[{"JobId": "j1"}],
+                      SetRenderJobRemoteWorkstation=lambda j, h: state.__setitem__("ws", h) or True,
+                      GetRenderJobRemoteWorkstation=lambda j: state["ws"])
+
+    def sent(self, project):
+        return next(a[0] for n, a in project.log if n == "SetRenderSettings")
+
+    def test_options_not_sent_unless_asked(self, monkeypatch, tmp_path):
+        project = self.project()
+        assert invoke(monkeypatch, bridge("21.2.0", project, GetCurrentPage="deliver"), "render", "add", str(tmp_path))[0] == 0
+        assert list(self.sent(project)) == ["TargetDir"]
+
+    def test_options_sent_on_21_2_1(self, monkeypatch, tmp_path):
+        project = self.project()
+        code, _ = invoke(monkeypatch, bridge(project=project, GetCurrentPage="deliver"), "render", "add", str(tmp_path),
+                         "--flat-pass", "always-on", "--no-disable-sizing-blanking", "--at-source-resolution")
+        sent = self.sent(project)
+        assert code == 0 and sent["FlatPass"] == 2
+        assert sent["DisableSizingAndBlankingOutput"] is False and sent["RenderAtSourceResolution"] is True
+
+    def test_options_unsupported_on_older_before_any_write(self, monkeypatch, tmp_path):
+        project = self.project()
+        code, data = invoke(monkeypatch, bridge("21.2.0", project), "render", "add", str(tmp_path), "--flat-pass", "off")
+        assert code == 1 and data["error_code"] == "unsupported" and project.log == []
+
+    @pytest.mark.parametrize("host", ["", "*", "mac-2"])
+    def test_set_workstation(self, monkeypatch, host):
+        project = self.project()
+        code, data = invoke(monkeypatch, bridge(project=project), "render", "set-workstation", "j1", host)
+        assert code == 0 and data["workstation"] == host
+        assert ("SetRenderJobRemoteWorkstation", ("j1", host)) in project.log
+        assert invoke(monkeypatch, bridge(project=project), "render", "get-workstation", "j1")[1]["workstation"] == host
+
+
+class TestTrim:
+    def calls(self, item):
+        return [(n, a) for n, a in item.log if n in ("SetStart", "SetEnd")]
+
+    def test_default_sends_only_frame(self, monkeypatch):
+        a = Item("a", 0, 100)
+        code, data = invoke(monkeypatch, with_timeline(timeline_of({"video": [[a]]})), "item", "set-end", "--item", "1", "80")
+        assert code == 0 and data["end"] == 80 and self.calls(a) == [("SetEnd", (80,))]
+
+    def test_subframe_and_no_linked(self):
+        a = Item("a", 0, 100)
+        titem.set_edge(with_timeline(timeline_of({"video": [[a]]})), None, "video:1", 1, "start", 10.5, True, False)
+        assert self.calls(a) == [("SetStart", (10.5, True, False))]
+
+    def test_fraction_needs_subframe(self):
+        a = Item("a", 0, 100)
+        with pytest.raises(ResolveError, match="--subframe"):
+            titem.set_edge(with_timeline(timeline_of({"video": [[a]]})), None, "video:1", 1, "end", 10.5)
+        assert self.calls(a) == []
+
+    @pytest.mark.parametrize("edge,frame,index", [("end", 150, 1), ("start", 90, 2)])
+    def test_overwrite_refused(self, edge, frame, index):
+        a, b = Item("a", 0, 100), Item("b", 100, 200)
+        resolve = with_timeline(timeline_of({"video": [[a, b]]}))
+        with pytest.raises(ResolveError) as e:
+            titem.set_edge(resolve, None, "video:1", index, edge, frame)
+        assert e.value.code == "would_overwrite" and self.calls(a) + self.calls(b) == []
+        titem.set_edge(resolve, None, "video:1", index, edge, frame, overwrite=True)
+        assert len(self.calls(a) + self.calls(b)) == 1
+
+    def test_linked_audio_neighbour_is_checked(self):
+        audio, after = Item("au", 0, 100), Item("next", 100, 200)
+        video = Item("v", 0, 100, linked=[audio])
+        resolve = with_timeline(timeline_of({"video": [[video]], "audio": [[audio, after]]}))
+        with pytest.raises(ResolveError, match="audio:1 'next'"):
+            titem.set_edge(resolve, None, "video:1", 1, "end", 120)
+        titem.set_edge(resolve, None, "video:1", 1, "end", 120, linked=False)
+
+    def test_ignored_write(self):
+        a = Item("a", 0, 100)
+        a._methods["SetEnd"] = True
+        with pytest.raises(ResolveError, match="not applied"):
+            titem.set_edge(with_timeline(timeline_of({"video": [[a]]})), None, "video:1", 1, "end", 80)
+
+
+class TestNew2121:
+    def test_decompose(self, monkeypatch):
+        row = []
+        inner = Item("in", 0, 10)
+        comp = Item("c", 0, 10, DecomposeInPlace=lambda *a: row.__setitem__(slice(None), [inner]) or True)
+        row.append(comp)
+        resolve = with_timeline(timeline_of({"video": [row]}))
+        code, data = invoke(monkeypatch, resolve, "item", "decompose", "--item", "1")
+        assert code == 1 and "--yes" in data["error"] and comp.log.count(("DecomposeInPlace", ())) == 0
+        code, data = invoke(monkeypatch, resolve, "item", "decompose", "--item", "1", "--linked", "--yes")
+        assert code == 0 and data["items"][0]["name"] == "in" and ("DecomposeInPlace", (True,)) in comp.log
+
+    def test_by_id(self, monkeypatch):
+        a = Item("a", 0, 10, GetTrackTypeAndIndex=["video", 1])
+        tl = Bridge(GetItemsByUniqueIds=lambda ids: [a] if "a" in ids else None)
+        found = Bridge(GetUniqueId="t1", GetName="T", GetStartFrame=0, GetEndFrame=9)
+        project = Bridge(GetCurrentTimeline=tl, GetMediaPool=Bridge(),
+                         GetTimelineFromUniqueId=lambda i: found if i == "t1" else None)
+        resolve = bridge(project=project)
+        assert invoke(monkeypatch, resolve, "timeline", "by-id", "t1")[1]["name"] == "T"
+        assert invoke(monkeypatch, resolve, "timeline", "by-id", "zz")[1]["error_code"] == "not_found"
+        data = invoke(monkeypatch, resolve, "item", "by-id", "a", "b")[1]
+        assert data["items"][0]["track"] == "video:1" and data["missing"] == ["b"]
+        assert invoke(monkeypatch, resolve, "item", "by-id", "zz")[1]["error_code"] == "not_found"
+
+    def pool(self, **methods):
+        return bridge(project=Bridge(GetMediaPool=Bridge(**methods)))
+
+    def test_rename_bin(self, monkeypatch):
+        name = ["A"]
+        folder = Bridge(GetName=lambda: name[0], SetName=lambda n: name.__setitem__(0, n) or True)
+        resolve = self.pool(GetRootFolder=Bridge(GetSubFolderList=[folder]))
+        assert invoke(monkeypatch, resolve, "media", "rename-bin", "A", "B")[1] == {"old": "A", "new": "B"}
+        folder._methods["SetName"] = False
+        assert "locked" in invoke(monkeypatch, resolve, "media", "rename-bin", "B", "C")[1]["error"]
+
+    def test_skip_empty(self, monkeypatch):
+        clip = Bridge(GetName="c", GetClipProperty=lambda *a: {"FPS": 25})
+        pool = Bridge(GetRootFolder=Bridge(GetClipList=[clip], GetSubFolderList=[]))
+        for name, args, sent in (("21.2.0", [], ()), ("21.2.1", ["--skip-empty"], (None, {"skipEmpty": True}))):
+            clip.log.clear()
+            resolve = bridge(name, project=Bridge(GetMediaPool=pool))
+            assert invoke(monkeypatch, resolve, "media", "props", "--clip", "c", *args)[0] == 0
+            assert ("GetClipProperty", sent) in clip.log
+        resolve = bridge("21.2.0", project=Bridge(GetMediaPool=pool))
+        assert invoke(monkeypatch, resolve, "media", "props", "--clip", "c", "--skip-empty")[1]["error_code"] == "unsupported"
+
+    def test_timeline_import(self, monkeypatch, tmp_path):
+        path = tmp_path / "a.drt"
+        path.write_text("x")
+        pool = Bridge(ImportTimelineFromFile=lambda *a: Bridge(GetName="a"))
+        project = Bridge(GetMediaPool=pool)
+        assert invoke(monkeypatch, bridge("21.2.0", project), "timeline", "import", str(path))[0] == 0
+        assert pool.log[-1] == ("ImportTimelineFromFile", (str(path),))
+        args = ("timeline", "import", str(path), "--no-set-project-settings")
+        assert invoke(monkeypatch, bridge("21.2.0", project), *args)[1]["error_code"] == "unsupported"
+        assert invoke(monkeypatch, bridge(project=project), *args)[0] == 0
+        assert pool.log[-1] == ("ImportTimelineFromFile", (str(path), {"setProjectSettings": False}))
+
+    def test_dry_run_and_read_only(self, monkeypatch):
+        _, data = invoke(monkeypatch, None, "item", "set-end", "--item", "1", "5", "--dry-run")
+        assert data["dry_run"] is True
+        for cmd in ("render workstations", "render get-workstation", "timeline by-id", "item by-id"):
+            assert not invoke(monkeypatch, None, "schema", "show", *cmd.split())[1]["mutating"]

@@ -7,6 +7,7 @@ import click
 from cli_anything.davinci_resolve.core import api as core_api
 from cli_anything.davinci_resolve import agent, commands_extra
 from cli_anything.davinci_resolve.core import color, fusion, media, project, render, stills, subtitles, timeline
+from cli_anything.davinci_resolve.utils import versions
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, connect
 from cli_anything.davinci_resolve.utils.watchdog import DEFAULT_TIMEOUT, Guard, seconds_for
 
@@ -43,20 +44,43 @@ def _emit(ctx, data):
         _pretty(data)
 
 
+def _command_path(ctx):
+    """'item effects add' from the context chain (ctx.command_path also holds the program name,
+    which is several words under `python -m`)."""
+    names = []
+    while ctx.parent is not None:
+        names.append(ctx.info_name)
+        ctx = ctx.parent
+    return " ".join(reversed(names))
+
+
+def _fail(ctx, message, code, hint=None, exit_code=1):
+    if ctx.obj["json"]:
+        click.echo(json.dumps({"error": message, "error_code": code, **({"hint": hint} if hint else {})}))
+    else:
+        click.echo(f"error: {message}", err=True)
+        if hint:
+            click.echo(f"hint: {hint}", err=True)
+    ctx.exit(exit_code)
+
+
 def _run(ctx, fn, *args, offline=False, **kwargs):
     """Call core function (connecting to Resolve unless offline), print result as JSON or text."""
-    command = " ".join(ctx.command_path.split()[1:])
+    command = _command_path(ctx)
     try:
         with Guard(seconds_for(command, ctx.obj.get("call_timeout", DEFAULT_TIMEOUT)), command, ctx.obj["json"]):
-            data = fn(*args, **kwargs) if offline else fn(connect(), *args, **kwargs)
+            if offline:
+                data = fn(*args, **kwargs)
+            else:
+                resolve = connect()
+                versions.check_command(resolve, command)
+                data = fn(resolve, *args, **kwargs)
     except ResolveError as e:
-        if ctx.obj["json"]:
-            click.echo(json.dumps({"error": str(e), "error_code": e.code, **({"hint": e.hint} if e.hint else {})}))
-        else:
-            click.echo(f"error: {e}", err=True)
-            if e.hint:
-                click.echo(f"hint: {e.hint}", err=True)
-        ctx.exit(e.exit_code)
+        _fail(ctx, str(e), e.code, e.hint, e.exit_code)
+    except (click.ClickException, click.exceptions.Exit, click.exceptions.Abort):
+        raise
+    except Exception as e:  # noqa: BLE001 - never a traceback: agents read the error object
+        _fail(ctx, f"{type(e).__name__}: {e}", "internal")
     _emit(ctx, data)
 
 
@@ -82,7 +106,7 @@ def status(ctx):
 
 
 @cli.command()
-@click.option("--timeout", type=int, default=60, show_default=True)
+@click.option("--timeout", type=int, default=180, show_default=True)
 @click.pass_context
 def launch(ctx, timeout):
     """Open DaVinci Resolve if needed and wait until it answers."""
@@ -202,11 +226,14 @@ def _clip_selector(fn):
 
 @media_group.command("props")
 @click.option("--key", "keys", multiple=True, help="Property name (repeatable). Default: all.")
+@click.option("--skip-empty", is_flag=True, help="Leave out properties with an empty value (Resolve 21.2.1+; not with --key).")
 @_clip_selector
 @click.pass_context
-def media_props(ctx, keys, clip, bin_path, recursive):
+def media_props(ctx, keys, skip_empty, clip, bin_path, recursive):
     """Read clip properties (GetClipProperty) for a clip or a bin."""
-    _run(ctx, media.clip_props, list(keys), clip=clip, bin_path=bin_path, recursive=recursive)
+    if skip_empty and keys:
+        raise click.UsageError("--skip-empty applies to the full property list: drop --key")
+    _run(ctx, media.clip_props, list(keys), skip_empty, clip=clip, bin_path=bin_path, recursive=recursive)
 
 
 @media_group.command("set-prop")
@@ -511,10 +538,15 @@ def render_presets(ctx):
 @click.argument("target_dir", type=click.Path())
 @click.option("--preset")
 @click.option("--name", help="Output file name (no extension).")
+@click.option("--at-source-resolution/--no-at-source-resolution", default=None,
+              help="RenderAtSourceResolution: only for single-clip, video-only renders (Resolve 21.2.1+).")
+@click.option("--disable-sizing-blanking/--no-disable-sizing-blanking", default=None,
+              help="DisableSizingAndBlankingOutput (Resolve 21.2.1+).")
+@click.option("--flat-pass", type=click.Choice(list(render.FLAT_PASS)), help="FlatPass (Resolve 21.2.1+).")
 @click.pass_context
-def render_add(ctx, target_dir, preset, name):
+def render_add(ctx, target_dir, preset, name, at_source_resolution, disable_sizing_blanking, flat_pass):
     """Queue the current timeline for rendering."""
-    _run(ctx, render.add_job, target_dir, preset, name)
+    _run(ctx, render.add_job, target_dir, preset, name, at_source_resolution, disable_sizing_blanking, flat_pass)
 
 
 @render_group.command("jobs")

@@ -2,6 +2,7 @@
 import os
 import time
 
+from cli_anything.davinci_resolve.utils import versions
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, current_project
 
 
@@ -9,7 +10,18 @@ def presets(resolve):
     return list(current_project(resolve).GetRenderPresetList() or [])
 
 
-def add_job(resolve, target_dir, preset=None, name=None):
+FLAT_PASS = {"off": 0, "clip-settings": 1, "always-on": 2}  # FLAT_PASS_OFF / _WITH_CLIP_SETTINGS / _ALWAYS_ON
+
+
+def add_job(resolve, target_dir, preset=None, name=None, at_source_resolution=None, disable_sizing_blanking=None,
+            flat_pass=None):
+    extra = {}  # only what was asked for; checked before anything (preset, page) is touched
+    for param, key, value in (("at_source_resolution", "RenderAtSourceResolution", at_source_resolution),
+                              ("disable_sizing_blanking", "DisableSizingAndBlankingOutput", disable_sizing_blanking),
+                              ("flat_pass", "FlatPass", None if flat_pass is None else FLAT_PASS[flat_pass])):
+        if value is not None:
+            versions.require_option(resolve, "render add", param)
+            extra[key] = value
     project = current_project(resolve)
     if not os.path.isdir(target_dir):
         raise ResolveError(f"Target directory not found: {target_dir}")
@@ -20,6 +32,7 @@ def add_job(resolve, target_dir, preset=None, name=None):
     settings = {"TargetDir": os.path.abspath(target_dir)}
     if name:
         settings["CustomName"] = name
+    settings.update(extra)
     if not project.SetRenderSettings(settings):
         raise ResolveError(f"SetRenderSettings rejected {settings}")
     page = resolve.GetCurrentPage()
@@ -60,6 +73,38 @@ def delete_job(resolve, job_id):
     if not current_project(resolve).DeleteRenderJob(job_id):
         raise ResolveError(f"DeleteRenderJob('{job_id}') failed")
     return {"deleted": job_id}
+
+
+def _remote(resolve, name, what):
+    """Remote-rendering methods; the owning class is not confirmed, Project is tried first."""
+    return versions.method([current_project(resolve), resolve], name, what)
+
+
+def _need_job(resolve, job_id):
+    if not any(j["JobId"] == job_id for j in current_project(resolve).GetRenderJobList() or []):
+        raise ResolveError(f"Render job '{job_id}' not found. Use: render jobs", code="not_found")
+
+
+def workstations(resolve):
+    return {"workstations": _remote(resolve, "GetRemoteRenderingWorkstations", "render workstations")() or []}
+
+
+def get_workstation(resolve, job_id):
+    get = _remote(resolve, "GetRenderJobRemoteWorkstation", "render get-workstation")
+    _need_job(resolve, job_id)
+    return {"job_id": job_id, "workstation": get(job_id)}
+
+
+def set_workstation(resolve, job_id, hostname):
+    """hostname: '' local render, '*' any remote system, otherwise a workstation name."""
+    put = _remote(resolve, "SetRenderJobRemoteWorkstation", "render set-workstation")
+    get = _remote(resolve, "GetRenderJobRemoteWorkstation", "render set-workstation")
+    _need_job(resolve, job_id)
+    ok = put(job_id, hostname)
+    now = get(job_id)
+    if ok is False or now != hostname:
+        raise ResolveError(f"SetRenderJobRemoteWorkstation('{job_id}', '{hostname}') was not applied: job has '{now}'")
+    return {"job_id": job_id, "workstation": now}
 
 
 def rendering_in_progress(resolve):

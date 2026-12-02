@@ -1,6 +1,7 @@
 """Media pool: bins and clips."""
 import os
 
+from cli_anything.davinci_resolve.utils import versions
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, current_project
 
 
@@ -104,11 +105,25 @@ def select_clips(resolve, clip=None, bin_path=None, recursive=False):
     return list(walk_clips(folder)) if recursive else list(folder.GetClipList() or [])
 
 
-def clip_props(resolve, keys, **selector):
-    return [
-        {"clip": c.GetName(), "props": {k: c.GetClipProperty(k) for k in keys} if keys else c.GetClipProperty()}
-        for c in select_clips(resolve, **selector)
-    ]
+def clip_props(resolve, keys, skip_empty=False, **selector):
+    if skip_empty:
+        versions.require_option(resolve, "media props", "skip_empty")
+        read = lambda c: c.GetClipProperty(None, {"skipEmpty": True})  # noqa: E731
+    else:
+        read = lambda c: {k: c.GetClipProperty(k) for k in keys} if keys else c.GetClipProperty()  # noqa: E731
+    return [{"clip": c.GetName(), "props": read(c)} for c in select_clips(resolve, **selector)]
+
+
+def rename_bin(resolve, path, new_name):
+    root = _pool(resolve).GetRootFolder()
+    if not path.strip("/"):
+        raise ResolveError("The root bin cannot be renamed. Pass a bin path like Footage/Day1")
+    folder = find_bin(root, path)
+    old = folder.GetName()
+    set_name = versions.method([folder], "SetName", "media rename-bin")
+    if not set_name(new_name) or folder.GetName() != new_name:
+        raise ResolveError(f"SetName('{new_name}') failed on bin '{path}' (locked folder, or name already used?)")
+    return {"old": old, "new": new_name}
 
 
 def clip_metadata(resolve, keys, **selector):

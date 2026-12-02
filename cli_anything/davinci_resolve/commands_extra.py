@@ -5,7 +5,8 @@ import json
 
 import click
 
-from cli_anything.davinci_resolve.core import color, effects, fusion, library, media, presets, timeline, titem
+from cli_anything.davinci_resolve.core import color, effects, fusion, library, media, presets, render, timeline, titem
+from cli_anything.davinci_resolve.core import timeline as timeline_core
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError
 
 
@@ -293,6 +294,83 @@ def register(cli, run, item_selector, groups):
     def _(ctx, timeline, track, item, off):
         """Enable (or disable) a clip."""
         run(ctx, titem.enable, timeline, track, item, not off)
+
+    def trim_command(edge):
+        @ig.command(f"set-{edge}", help=f"Move the item's {edge} to FRAME (as reported by 'timeline items'). Resolve 21.2.1+.")
+        @sel
+        @click.argument("frame", type=float)
+        @click.option("--subframe", is_flag=True, help="Allow a fractional FRAME (subframePrecision).")
+        @click.option("--no-linked", is_flag=True, help="Leave linked items (e.g. the audio) where they are.")
+        @click.option("--overwrite", is_flag=True, help="Allow extending over adjacent clips, which OVERWRITES them.")
+        @click.pass_context
+        def _(ctx, timeline, track, item, frame, subframe, no_linked, overwrite):
+            run(ctx, titem.set_edge, timeline, track, item, edge, frame, subframe, not no_linked, overwrite)
+
+    trim_command("start")
+    trim_command("end")
+
+    @ig.command("decompose")
+    @sel
+    @click.option("--linked", is_flag=True, help="Also decompose the linked items.")
+    @_yes
+    @click.pass_context
+    def _(ctx, timeline, track, item, linked, yes):
+        """Replace a compound clip with the clips inside it (DecomposeInPlace). Resolve 21.2.1+."""
+        run(ctx, titem.decompose, timeline, track, item, linked, yes)
+
+    @ig.command("by-id")
+    @click.argument("unique_ids", nargs=-1, required=True)
+    @click.option("--timeline", help="Timeline name (default: current).")
+    @click.pass_context
+    def _(ctx, unique_ids, timeline):
+        """Timeline items with these unique IDs. Resolve 21.2.1+."""
+        run(ctx, timeline_core.items_by_id, unique_ids, timeline)
+
+    @tg.command("by-id")
+    @click.argument("unique_id")
+    @click.pass_context
+    def _(ctx, unique_id):
+        """The timeline with this unique ID. Resolve 21.2.1+."""
+        run(ctx, timeline.by_id, unique_id)
+
+    @tg.command("import")
+    @click.argument("path", type=click.Path())
+    @click.option("--name", help="Name of the new timeline (not for .drt).")
+    @click.option("--no-set-project-settings", is_flag=True,
+                  help="Do not adapt the project settings to the imported timeline (Resolve 21.2.1+, where adapting is the default).")
+    @click.pass_context
+    def _(ctx, path, name, no_set_project_settings):
+        """Create a timeline from an AAF/EDL/XML/FCPXML/DRT/ADL/OTIO file."""
+        run(ctx, timeline.import_file, path, name, no_set_project_settings)
+
+    @groups["media"].command("rename-bin")
+    @click.argument("path")
+    @click.argument("new_name")
+    @click.pass_context
+    def _(ctx, path, new_name):
+        """Rename the bin at PATH (e.g. Footage/Day1). Resolve 21.2.1+."""
+        run(ctx, media.rename_bin, path, new_name)
+
+    @groups["render"].command("workstations")
+    @click.pass_context
+    def _(ctx):
+        """Remote rendering workstations. Resolve 21.2.1+."""
+        run(ctx, render.workstations)
+
+    @groups["render"].command("get-workstation")
+    @click.argument("job_id")
+    @click.pass_context
+    def _(ctx, job_id):
+        """Workstation assigned to render job JOB_ID. Resolve 21.2.1+."""
+        run(ctx, render.get_workstation, job_id)
+
+    @groups["render"].command("set-workstation")
+    @click.argument("job_id")
+    @click.argument("hostname")
+    @click.pass_context
+    def _(ctx, job_id, hostname):
+        """Assign job JOB_ID to HOSTNAME ("" = local, "*" = any remote). Resolve 21.2.1+."""
+        run(ctx, render.set_workstation, job_id, hostname)
 
     @ig.group("effects")
     def effects_group():
@@ -855,7 +933,7 @@ def register(cli, run, item_selector, groups):
     @pg.command("databases")
     @click.pass_context
     def _(ctx):
-        """Databases and the current one."""
+        """Databases (project libraries on 21.2.1+) and the current one."""
         run(ctx, library.databases)
 
     @pg.command("use-database")

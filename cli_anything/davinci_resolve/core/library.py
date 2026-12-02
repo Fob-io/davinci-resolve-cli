@@ -2,6 +2,7 @@
 import os
 
 from cli_anything.davinci_resolve.core.media import find_bin, select_clips
+from cli_anything.davinci_resolve.utils import versions
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, current_project, project_manager
 
 
@@ -69,18 +70,51 @@ def project_rename(resolve, new_name):
     return {"old": old, "new": new_name}
 
 
-# ---- databases ----------------------------------------------------------------------
+# ---- databases (21.2.1 calls them project libraries) --------------------------------
+# UNCONFIRMED assumption: ProjectLibraryType Local/Network are the old DbType Disk/PostgreSQL. Other values
+# (Cloud) pass through unchanged.
+_DB_TYPE = {"Local": "Disk", "Network": "PostgreSQL"}
+
+
+def _db_row(info):
+    """A DatabaseInfo or ProjectLibraryInfo dict in the CLI's output shape (the DatabaseInfo keys)."""
+    if not info or "ProjectLibraryName" not in info and "ProjectLibraryType" not in info:
+        return info
+    kind = info.get("ProjectLibraryType")
+    row = {"DbType": _DB_TYPE.get(kind, kind), "DbName": info.get("ProjectLibraryName")}
+    if info.get("IpAddress") is not None:
+        row["IpAddress"] = info["IpAddress"]
+    return row
+
+
+def _db_call(pm, new, old):
+    """The 21.2.1 method when it exists, else the old name. No version gate: works on every version."""
+    for name in (new, old):
+        if versions.has_method(pm, name):
+            return getattr(pm, name)
+    raise ResolveError(f"This Resolve has neither {new} nor {old}", code="unsupported", hint="Run: doctor")
+
+
 def databases(resolve):
     pm = project_manager(resolve)
-    return {"current": pm.GetCurrentDatabase(), "databases": pm.GetDatabaseList() or []}
+    current = _db_call(pm, "GetCurrentProjectLibrary", "GetCurrentDatabase")()
+    listed = _db_call(pm, "GetProjectLibraryList", "GetDatabaseList")() or []
+    return {"current": _db_row(current), "databases": [_db_row(d) for d in listed]}
 
 
 def database_use(resolve, name):
     pm = project_manager(resolve)
-    match = [d for d in pm.GetDatabaseList() or [] if d.get("DbName") == name]
+    # list and setter must be of the same generation: the setter gets back the dict the list returned
+    new = versions.has_method(pm, "GetProjectLibraryList") and versions.has_method(pm, "SetCurrentProjectLibrary")
+    lister, setter = (("GetProjectLibraryList", "SetCurrentProjectLibrary") if new
+                      else ("GetDatabaseList", "SetCurrentDatabase"))
+    if not (versions.has_method(pm, lister) and versions.has_method(pm, setter)):
+        raise ResolveError("This Resolve has no usable database / project library calls", code="unsupported", hint="Run: doctor")
+    listed = getattr(pm, lister)() or []
+    match = [d for d in listed if _db_row(d).get("DbName") == name]
     if not match:
-        raise ResolveError(f"Database '{name}' not found. Available: {[d.get('DbName') for d in pm.GetDatabaseList() or []]}")
-    _ok(pm.SetCurrentDatabase(match[0]), f"SetCurrentDatabase('{name}')")
+        raise ResolveError(f"Database '{name}' not found. Available: {[_db_row(d).get('DbName') for d in listed]}")
+    _ok(getattr(pm, setter)(match[0]), f"{setter}('{name}')")
     return databases(resolve)
 
 

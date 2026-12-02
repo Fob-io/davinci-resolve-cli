@@ -1,8 +1,10 @@
-"""Timelines, track items, markers, interchange export."""
+"""Timelines, track items, markers, interchange import/export."""
+import os
 import re
 import time
 
 from cli_anything.davinci_resolve.core.media import walk_clips
+from cli_anything.davinci_resolve.utils import versions as gate  # `versions` is a function here
 from cli_anything.davinci_resolve.utils.resolve_backend import (
     ResolveError, current_project, current_timeline,
 )
@@ -271,6 +273,57 @@ def export(resolve, path, fmt):
     if not tl.Export(path, const):
         raise ResolveError(f"Export to '{path}' failed")
     return {"exported": path, "format": fmt}
+
+
+def import_file(resolve, path, name=None, no_set_project_settings=False):
+    """MediaPool.ImportTimelineFromFile. On 21.2.1+ Resolve adapts the project settings to the timeline unless opted out."""
+    options = {}
+    if no_set_project_settings:
+        gate.require_option(resolve, "timeline import", "no_set_project_settings")
+        options["setProjectSettings"] = False
+    if not os.path.exists(path):
+        raise ResolveError(f"Timeline file not found: {path}")
+    if name:
+        if path.lower().endswith(".drt"):
+            raise ResolveError("--name is not valid for a .drt import")
+        options["timelineName"] = name
+    pool = current_project(resolve).GetMediaPool()
+    full = os.path.abspath(path)
+    made = pool.ImportTimelineFromFile(full, options) if options else pool.ImportTimelineFromFile(full)
+    if made is None:
+        raise ResolveError(f"ImportTimelineFromFile('{full}') failed (unsupported file, or name already used?)",
+                           code="import_failed")
+    return {"imported": made.GetName(), "from": full}
+
+
+def timeline_row(tl):
+    return {"id": tl.GetUniqueId(), "name": tl.GetName(), "start_frame": tl.GetStartFrame(), "end_frame": tl.GetEndFrame()}
+
+
+def by_id(resolve, unique_id):
+    project = current_project(resolve)
+    # owning class not confirmed (probably Project)
+    get = gate.method([project, project.GetMediaPool(), resolve], "GetTimelineFromUniqueId", "timeline by-id")
+    found = get(unique_id)
+    if found is None:
+        raise ResolveError(f"No timeline with unique ID '{unique_id}'", code="not_found")
+    return timeline_row(found)
+
+
+def items_by_id(resolve, unique_ids, timeline=None):
+    project = current_project(resolve)
+    tl = find_timeline(project, timeline) if timeline else project.GetCurrentTimeline()
+    # owning class not confirmed (probably Timeline)
+    get = gate.method([tl, project, project.GetMediaPool(), resolve], "GetItemsByUniqueIds", "item by-id")
+    found = get(list(unique_ids))
+    if isinstance(found, dict):
+        found = found.values()
+    items = [x for x in found or [] if x is not None]
+    if not items:
+        raise ResolveError(f"No item with unique ID {list(unique_ids)}", code="not_found")
+    rows = [{"id": x.GetUniqueId(), "name": x.GetName(), "track": ":".join(map(str, x.GetTrackTypeAndIndex() or [])) or None,
+             "start": x.GetStart(), "end": x.GetEnd()} for x in items]
+    return {"items": rows, "missing": [i for i in unique_ids if i not in {r["id"] for r in rows}]}
 
 
 def list_markers(resolve):
