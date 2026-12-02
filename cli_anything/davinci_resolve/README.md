@@ -6,6 +6,11 @@ Resolve holds all state; the CLI is a thin, stateless layer over the live app.
 ## Requirements
 - DaVinci Resolve Studio running, with Preferences > System > General > *External scripting using: Local*.
 - Python 3.10-3.13 (Resolve's `fusionscript` does not load on 3.14).
+- Effects commands (`effects search`, `item effects ...`) need Resolve **21.1.2 or later**.
+- Remote rendering workstations, `item set-start|set-end|decompose|by-id`, `timeline by-id`, `media rename-bin` and the
+  options `render add --at-source-resolution|--disable-sizing-blanking|--flat-pass`, `media props --skip-empty`,
+  `timeline import --no-set-project-settings` need Resolve **21.2.1 or later** (not yet run against a live 21.2.1).
+  Older versions answer `error_code: "unsupported"`; `doctor` and `schema list` show what needs what.
 
 ## Install
 ```bash
@@ -27,7 +32,7 @@ cli-anything-davinci-resolve render start
 Anything without a dedicated command: `api search|describe|call` (see SKILL.md). Example:
 `cli-anything-davinci-resolve api call Timeline.GetMarkers`.
 No subcommand starts the REPL. Every command supports `--json` (placed before the group: `--json media tree`).
-Errors exit 1 and print `{"error": ...}` in JSON mode.
+Errors exit 1 (2 if Resolve is unreachable) and print `{"error": ..., "error_code": ...}` in JSON mode.
 
 ## Tests
 ```bash

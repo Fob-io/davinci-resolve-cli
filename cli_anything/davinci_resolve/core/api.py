@@ -157,7 +157,7 @@ def call(resolve, symbol, args, sel, yes=False):
     target = receiver(resolve, cls, sel)
     # The shipped stub omits some legacy methods the app still accepts (e.g. Project.GetSetting).
     in_stub = name in catalogue()[cls]
-    if not in_stub and not hasattr(target, name):
+    if not in_stub and not callable(getattr(target, name, None)):
         raise ResolveError(f"'{cls}' has no method '{name}'. Try: api search {name or cls}")
     resolved = [_resolve_arg(resolve, a) for a in args]
     if (cls, name) in COLOR_PAGE_CALLS:  # these silently do nothing unless the Color page is open

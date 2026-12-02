@@ -2,7 +2,8 @@
 import os
 
 from cli_anything.davinci_resolve.core.media import select_clips
-from cli_anything.davinci_resolve.core.timeline import find_item
+from cli_anything.davinci_resolve.core.timeline import find_item, find_timeline
+from cli_anything.davinci_resolve.utils import versions
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, current_project
 
 
@@ -176,3 +177,105 @@ def delete_marker(resolve, timeline, track, item, clip, frame=None, color=None, 
     else:
         _ok(holder.DeleteMarkerByCustomData(custom), "DeleteMarkerByCustomData")
     return list_markers(resolve, timeline, track, item, clip)
+
+
+# ---- Resolve 21.2.1: precision trim and in-place decompose ----------------------
+_EPS = 1e-3
+
+
+def _span(x):
+    """(start, end) with subframes where the item gives them."""
+    start, end = x.GetStart(True), x.GetEnd(True)
+    if start is None or end is None:
+        start, end = x.GetStart(), x.GetEnd()
+    if start is None or end is None:
+        raise ResolveError(f"Cannot read the position of '{x.GetName()}'")
+    return start, end
+
+
+def _tracks_of(tl):
+    """{unique id: (track label, items on that track)} for every item of the timeline."""
+    out = {}
+    for kind in ("video", "audio", "subtitle"):
+        for n in range(1, tl.GetTrackCount(kind) + 1):
+            row = tl.GetItemListInTrack(kind, n) or []
+            for x in row:
+                out[x.GetUniqueId()] = (f"{kind}:{n}", row)
+    return out
+
+
+def _would_overwrite(tl, targets, edge, frame):
+    """Neighbours that extending `edge` of each target to `frame` would overwrite."""
+    where = _tracks_of(tl)
+    moving = {t.GetUniqueId() for t in targets}
+    hit = []
+    for target in targets:
+        key = target.GetUniqueId()
+        if key not in where:
+            raise ResolveError("Cannot locate a linked item on the timeline, so overlaps cannot be checked. "
+                               "Use --no-linked, or --overwrite to proceed anyway", code="would_overwrite")
+        label, row = where[key]
+        start, end = _span(target)
+        low, high = (frame, start) if edge == "start" else (end, frame)  # newly covered range
+        for other in row:
+            if other.GetUniqueId() in moving:
+                continue
+            o_start, o_end = _span(other)
+            if high - low > _EPS and o_start < high - _EPS and o_end > low + _EPS:
+                hit.append(f"{label} '{other.GetName()}' ({o_start:g}-{o_end:g})")
+    return hit
+
+
+def set_edge(resolve, timeline, track, item, edge, frame, subframe=False, linked=True, overwrite=False):
+    """TimelineItem.SetStart / SetEnd (edge 'start' / 'end'); `frame` is in the units of GetStart/GetEnd."""
+    project = current_project(resolve)
+    tl = find_timeline(project, timeline)
+    clip = find_item(project, timeline, track, item)
+    name = "SetStart" if edge == "start" else "SetEnd"
+    put = versions.method([clip], name, f"item set-{edge}")
+    if float(frame).is_integer():
+        frame = int(frame)
+    elif not subframe:
+        raise ResolveError(f"Frame {frame} is fractional: pass --subframe")
+    start, end = _span(clip)
+    if (edge == "start" and frame >= end) or (edge == "end" and frame <= start):
+        raise ResolveError(f"New {edge} {frame} would leave no duration (item spans {start:g}-{end:g})")
+    if not overwrite:
+        targets = [clip] + (list(clip.GetLinkedItems() or []) if linked else [])
+        hit = _would_overwrite(tl, targets, edge, frame)
+        if hit:
+            raise ResolveError(f"Extending would overwrite: {'; '.join(hit)}", code="would_overwrite",
+                               hint="Pick a frame inside the gap, or pass --overwrite to replace that material")
+    args = [frame]  # optional arguments are sent only when they differ from Resolve's defaults
+    if subframe or not linked:
+        args.append(subframe)
+    if not linked:
+        args.append(False)
+    ok = put(*args)
+    now = getattr(clip, "GetStart" if edge == "start" else "GetEnd")(*([True] if subframe else []))
+    if ok is False or now is None or abs(now - frame) > _EPS:
+        raise ResolveError(f"{name}({frame}) was not applied: the item reports {edge} {now}")
+    new_start, new_end = _span(clip)
+    return {"item": clip.GetName(), "start": new_start, "end": new_end}
+
+
+def decompose(resolve, timeline, track, item, linked=False, yes=False):
+    """TimelineItem.DecomposeInPlace: replace a compound clip with the clips inside it."""
+    if not yes:
+        raise ResolveError("item decompose replaces the compound clip with its contents. Re-run with --yes to confirm")
+    project = current_project(resolve)
+    tl = find_timeline(project, timeline)
+    clip = find_item(project, timeline, track, item)
+    run = versions.method([clip], "DecomposeInPlace", "item decompose")
+    name, key = clip.GetName(), clip.GetUniqueId()
+    before = set(_tracks_of(tl))
+    ok = run(True) if linked else run()
+    after = _tracks_of(tl)
+    if key in after:
+        raise ResolveError(f"DecomposeInPlace did nothing: '{name}' is still on the timeline (returned {ok!r}). "
+                           "Is it a compound clip?")
+    added = [{"track": label, "name": x.GetName(), "start": x.GetStart(), "end": x.GetEnd()}
+             for uid, (label, row) in after.items() if uid not in before for x in row if x.GetUniqueId() == uid]
+    if not added:
+        raise ResolveError(f"'{name}' disappeared but no new item appeared: check the timeline (undo in Resolve)")
+    return {"decomposed": name, "items": added}

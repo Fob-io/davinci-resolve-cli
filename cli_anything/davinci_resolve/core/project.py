@@ -4,7 +4,7 @@ from cli_anything.davinci_resolve.utils.resolve_backend import (
 )
 
 
-def launch(timeout=60):
+def launch(timeout=180):
     """Start Resolve (macOS) and wait until the scripting API answers. No-op if already running."""
     import subprocess
     import time

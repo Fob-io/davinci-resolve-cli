@@ -6,7 +6,14 @@
   - Workflow "ingest to delivery": new scratch project -> setting round-trip -> nested bins -> timeline -> marker add/list/delete -> .drt export -> ffmpeg test clip -> import -> append -> render queue -> real render -> verify file exists, size, ISO-media magic.
   - Scratch project `cliany_test_*` is created and deleted by the fixture.
 
-## Results
+## Version gating and Resolve 21.2.1 (unit only)
+`test_core.py` also covers, with a fake that behaves like the scripting bridge (unknown method = None): version detection (list and string forms) at 21.1.1 / 21.2.0 / 21.2.1 / 22.0, command and option gates, the second guard for a missing method, effects gate (21.1.2), the `internal` error path, command path under `python -m`, schema `min_version`, project library / database fallback in both directions, remote workstations, render settings (never sent unless asked), precision trim and its overwrite refusal (linked items included), decompose, lookups by unique id, bin rename, `--skip-empty`, `timeline import`.
+
+Run: `python -m pytest cli_anything/davinci_resolve/tests/test_core.py` (92 passed, no Resolve needed).
+
+**Not verified at runtime (no Resolve 21.2.1 available):** every 21.2.1 signature and return value; which class owns the remote-rendering and unique-id methods; the Local=Disk / Network=PostgreSQL mapping; whether the old database calls still exist on 21.2.1; frame units of SetStart/SetEnd; `GetClipProperty(None, {"skipEmpty": True})` over the bridge; `setProjectSettings`. The E2E suite was not run for this change.
+
+## Results (E2E, earlier release, not re-run)
 `CLI_ANYTHING_FORCE_INSTALLED=1 pytest -v -s` : **74 passed** (100%).
 Artifacts: `.drt` 17,155 bytes; render `rendered.mov` 410,253 bytes (H.264 Master preset writes .mov).
 
