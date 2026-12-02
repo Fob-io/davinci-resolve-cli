@@ -237,6 +237,8 @@ def set_edge(resolve, timeline, track, item, edge, frame, subframe=False, linked
         frame = int(frame)
     elif not subframe:
         raise ResolveError(f"Frame {frame} is fractional: pass --subframe")
+    elif track.startswith("video"):  # Resolve rounds a video edge, moves it anyway and reports success
+        raise ResolveError(f"Video items move by whole frames only; fractional frame {frame} works on audio items")
     start, end = _span(clip)
     if (edge == "start" and frame >= end) or (edge == "end" and frame <= start):
         raise ResolveError(f"New {edge} {frame} would leave no duration (item spans {start:g}-{end:g})")

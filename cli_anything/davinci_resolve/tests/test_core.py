@@ -688,8 +688,14 @@ class TestTrim:
 
     def test_subframe_and_no_linked(self):
         a = Item("a", 0, 100)
-        titem.set_edge(with_timeline(timeline_of({"video": [[a]]})), None, "video:1", 1, "start", 10.5, True, False)
+        titem.set_edge(with_timeline(timeline_of({"audio": [[a]]})), None, "audio:1", 1, "start", 10.5, True, False)
         assert self.calls(a) == [("SetStart", (10.5, True, False))]
+
+    def test_subframe_refused_on_video(self):
+        a = Item("a", 0, 100)  # Resolve rounds a video edge and still moves it
+        with pytest.raises(ResolveError, match="whole frames"):
+            titem.set_edge(with_timeline(timeline_of({"video": [[a]]})), None, "video:1", 1, "end", 80.5, True)
+        assert self.calls(a) == []
 
     def test_fraction_needs_subframe(self):
         a = Item("a", 0, 100)
@@ -780,6 +786,22 @@ class TestNew2121:
         assert invoke(monkeypatch, bridge("21.2.0", project), *args)[1]["error_code"] == "unsupported"
         assert invoke(monkeypatch, bridge(project=project), *args)[0] == 0
         assert pool.log[-1] == ("ImportTimelineFromFile", (str(path), {"setProjectSettings": False}))
+
+    def test_timeline_import_fcpxml_folder(self, monkeypatch, tmp_path):
+        bundle = tmp_path / "a.fcpxml"  # Resolve's own FCPXML export is a folder
+        bundle.mkdir()
+        pool = Bridge(ImportTimelineFromFile=lambda *a: Bridge(GetName="a"))
+        resolve = bridge(project=Bridge(GetMediaPool=pool))
+        code, data = invoke(monkeypatch, resolve, "timeline", "import", str(bundle))
+        assert code == 1 and "not a timeline file" in data["error"] and not pool.log
+        (bundle / "Info.fcpxml").write_text("x")
+        assert invoke(monkeypatch, resolve, "timeline", "import", str(bundle))[0] == 0
+        assert pool.log[-1] == ("ImportTimelineFromFile", (str(bundle / "Info.fcpxml"),))
+
+    def test_source_resolution_needs_individual_clips(self, tmp_path):
+        project = Bridge(SetRenderSettings=False, GetCurrentRenderMode=1)
+        with pytest.raises(ResolveError, match="Individual clips"):
+            render.add_job(bridge(project=project), str(tmp_path), at_source_resolution=True)
 
     def test_dry_run_and_read_only(self, monkeypatch):
         _, data = invoke(monkeypatch, None, "item", "set-end", "--item", "1", "5", "--dry-run")

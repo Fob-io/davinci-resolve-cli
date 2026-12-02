@@ -283,6 +283,11 @@ def import_file(resolve, path, name=None, no_set_project_settings=False):
         options["setProjectSettings"] = False
     if not os.path.exists(path):
         raise ResolveError(f"Timeline file not found: {path}")
+    if os.path.isdir(path):  # Resolve exports FCPXML as a folder holding Info.fcpxml
+        inner = os.path.join(path, "Info.fcpxml")
+        if not os.path.isfile(inner):
+            raise ResolveError(f"'{path}' is a folder, not a timeline file")
+        path = inner
     if name:
         if path.lower().endswith(".drt"):
             raise ResolveError("--name is not valid for a .drt import")

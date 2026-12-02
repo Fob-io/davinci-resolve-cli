@@ -34,6 +34,9 @@ def add_job(resolve, target_dir, preset=None, name=None, at_source_resolution=No
         settings["CustomName"] = name
     settings.update(extra)
     if not project.SetRenderSettings(settings):
+        if at_source_resolution and project.GetCurrentRenderMode() == 1:  # 1 = single clip
+            raise ResolveError("--at-source-resolution needs render mode 'Individual clips'. Switch with: "
+                               "api call Project.SetCurrentRenderMode --args '[0]'")
         raise ResolveError(f"SetRenderSettings rejected {settings}")
     page = resolve.GetCurrentPage()
     if page != "deliver":  # AddRenderJob returns None unless the Deliver page is loaded
