@@ -17,6 +17,7 @@ V21_2_1 = (21, 2, 1)
 MIN_VERSIONS = {
     "effects search": V21_1_2,
     "item effects": V21_1_2,
+    "timeline move-items": V21_1_2,
     "render workstations": V21_2_1,
     "render get-workstation": V21_2_1,
     "render set-workstation": V21_2_1,

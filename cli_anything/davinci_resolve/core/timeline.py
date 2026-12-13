@@ -336,7 +336,7 @@ def list_markers(resolve):
     return [{"frame": f, **m} for f, m in sorted(markers.items())]
 
 
-def add_marker(resolve, frame, color, name, note="", duration=1, shift=False):
+def add_marker(resolve, frame, color, name, note="", duration=1, shift=False, custom_data=""):
     """With `shift`, an occupied frame moves the marker to the next free one instead of failing."""
     if color not in MARKER_COLORS:
         raise ResolveError(f"Invalid color '{color}'. Valid: {list(MARKER_COLORS)}")
@@ -345,9 +345,90 @@ def add_marker(resolve, frame, color, name, note="", duration=1, shift=False):
         taken = tl.GetMarkers() or {}
         while frame in taken:
             frame += 1
-    if not tl.AddMarker(frame, color, name, note, duration, ""):
+    if not tl.AddMarker(frame, color, name, note, duration, custom_data):
         raise ResolveError(f"AddMarker at frame {frame} failed (marker already there?)")
     return {"frame": frame, "color": color, "name": name}
+
+
+def set_marker_color(resolve, frame, color):
+    """The API cannot recolor a marker: delete it and add it back, restoring the original if that fails."""
+    if color not in MARKER_COLORS:
+        raise ResolveError(f"Invalid color '{color}'. Valid: {list(MARKER_COLORS)}")
+    tl = current_timeline(resolve)
+    old = (tl.GetMarkers() or {}).get(frame)
+    if old is None:
+        raise ResolveError(f"No marker at frame {frame}")
+    rest = (old.get("name", ""), old.get("note", ""), int(old.get("duration", 1)), old.get("customData", ""))
+    if not tl.DeleteMarkerAtFrame(frame):
+        raise ResolveError(f"DeleteMarkerAtFrame({frame}) failed")
+    if not tl.AddMarker(frame, color, *rest):
+        if tl.AddMarker(frame, old["color"], *rest):
+            raise ResolveError(f"AddMarker in {color} failed at frame {frame}; original restored")
+        raise ResolveError(f"Marker at frame {frame} LOST, re-add it: color={old['color']} "
+                           f"name, note, duration, customData={rest!r}")
+    return {"frame": frame, "color": color, "was": old["color"]}
+
+
+def _rows(tl):
+    """{(track type, index): items} of every track."""
+    return {(kind, n): list(tl.GetItemListInTrack(kind, n) or [])
+            for kind in ("video", "audio", "subtitle") for n in range(1, tl.GetTrackCount(kind) + 1)}
+
+
+def _at(rows, where, start):
+    return next((x for x in rows.get(where, []) if x.GetStart() == start), None)
+
+
+def move_items(resolve, track, items, to, to_track=None, timeline_name=None):
+    """Move items so the leftmost lands on frame `to` (units of GetStart), linked items following.
+
+    Timeline.MoveItems has lost and shuffled clips when given whole groups, so each item moves alone:
+    first parked past the end of the timeline, then to its place, checked after every move.
+    """
+    project = current_project(resolve)
+    tl = find_timeline(project, timeline_name)
+    move = gate.method([tl], "MoveItems", "timeline move-items")
+    chosen = [find_item(project, timeline_name, track, n) for n in items]
+    wanted = {x.GetUniqueId() for x in chosen}
+    linked = {y.GetUniqueId() for x in chosen for y in (x.GetLinkedItems() or [])}
+    kind, index = track.split(":")[0], int(track.split(":")[-1])
+    if to_track is not None and not 1 <= to_track <= tl.GetTrackCount(kind):
+        raise ResolveError(f"No track {kind}:{to_track} (add it with 'timeline add-track')")
+    delta = to - min(x.GetStart() for x in chosen)
+
+    rows = _rows(tl)
+    group = []  # (track now, start now, length, track wanted)
+    for where, row in rows.items():
+        for x in row:
+            if x.GetUniqueId() in wanted | linked:
+                start = x.GetStart()
+                target = (kind, to_track) if to_track and x.GetUniqueId() in wanted else where
+                group.append((where, start, x.GetEnd() - start, target))
+    moving = wanted | linked
+    for where, start, length, target in group:
+        for other in rows.get(target, []):
+            if other.GetUniqueId() not in moving and other.GetStart() < start + delta + length and other.GetEnd() > start + delta:
+                raise ResolveError(f"Destination is taken: {target[0]}:{target[1]} '{other.GetName()}' "
+                                   f"({other.GetStart():g}-{other.GetEnd():g})", code="would_overwrite")
+
+    total = sum(map(len, rows.values()))
+    first = min(start for _, start, _, _ in group)
+    park = max([tl.GetEndFrame()] + [start + delta + length for _, start, length, _ in group]) + 1000  # clear of both ends
+    steps = [(where, start, where, park + start - first) for where, start, _, _ in group]
+    steps += [(where, park + start - first, target, start + delta) for where, start, _, target in group]
+    for done, (where, start, target, frame) in enumerate(steps):
+        item = _at(_rows(tl), where, start)
+        position = {"startFrame": frame}
+        if target != where:
+            position["trackIndex"] = target[1]
+        ok = item is not None and move([item], position, False)
+        after = _rows(tl)
+        if not ok or _at(after, target, frame) is None or sum(map(len, after.values())) != total:
+            raise ResolveError(
+                f"Move stopped after {done} of {len(steps)} steps ({where[0]}:{where[1]} {start:g} -> "
+                f"{target[0]}:{target[1]} {frame:g}); {sum(map(len, after.values()))} items, expected {total}. "
+                f"Parked items start at frame {park:g}: check with 'timeline dump' before doing anything else")
+    return {"moved": len(group), "offset": delta, "track": f"{kind}:{to_track or index}"}
 
 
 def delete_marker(resolve, frame=None, name=None):
