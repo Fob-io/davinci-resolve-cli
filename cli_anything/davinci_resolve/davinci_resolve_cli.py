@@ -430,10 +430,20 @@ def marker_list(ctx):
 @click.option("--name", default="")
 @click.option("--note", default="")
 @click.option("--duration", type=int, default=1, show_default=True)
+@click.option("--custom-data", default="", help="Hidden text stored on the marker (review ids and the like).")
 @click.pass_context
-def marker_add(ctx, frame, shift, color, name, note, duration):
+def marker_add(ctx, frame, shift, color, name, note, duration, custom_data):
     """Add a marker at FRAME."""
-    _run(ctx, timeline.add_marker, frame, color, name, note, duration, shift)
+    _run(ctx, timeline.add_marker, frame, color, name, note, duration, shift, custom_data)
+
+
+@marker_group.command("set-color")
+@click.argument("frame", type=int)
+@click.argument("color")
+@click.pass_context
+def marker_set_color(ctx, frame, color):
+    """Recolor the marker at FRAME, keeping name, note, duration and custom data."""
+    _run(ctx, timeline.set_marker_color, frame, color)
 
 
 @marker_group.command("delete")

@@ -253,6 +253,17 @@ def register(cli, run, item_selector, groups):
         """Rename a track."""
         run(ctx, timeline.track_name, track_type, index, name)
 
+    @tg.command("move-items")
+    @click.option("--track", default="video:1", show_default=True, help="Track like video:1.")
+    @click.option("--item", "items", type=int, multiple=True, required=True, help="1-based item (repeatable).")
+    @click.option("--to", "to", type=int, required=True, help="New start of the leftmost item, as in 'timeline items'.")
+    @click.option("--to-track", type=int, help="Move the selected items to this track of the same type.")
+    @click.option("--timeline", "timeline_name", help="Timeline name (default: current).")
+    @click.pass_context
+    def _(ctx, track, items, to, to_track, timeline_name):
+        """Move clips and their linked items; refuses taken destinations. Markers and subtitles stay put."""
+        run(ctx, timeline.move_items, track, list(items), to, to_track, timeline_name)
+
     @tg.command("delete-clips")
     @click.option("--track", required=True, help="Track like video:1.")
     @click.option("--item", "items", type=int, multiple=True, required=True, help="1-based item (repeatable).")

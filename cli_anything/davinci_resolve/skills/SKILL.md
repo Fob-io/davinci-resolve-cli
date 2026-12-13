@@ -20,7 +20,8 @@ No subcommand = REPL. Errors: exit 1, `{"error": "..."}` with `--json`.
 - `project` — list, info, open, new, save, get-setting, set-setting
 - `media` — tree, clips [--bin], new-bin [--parent], import PATHS [--bin]; bulk on a clip or bin: props, set-prop, metadata, set-metadata, set-color, transcript
 - `timeline` — list, new, set, info, items [--type --track --full], playhead [TIMECODE], append CLIP, export PATH [--format drt|fcpxml_1_10|edl|aaf...]
-- `marker` — list, add FRAME [--color --name --note --duration], delete FRAME
+- `marker` — list, add FRAME [--color --name --note --duration --custom-data], set-color FRAME COLOR (keeps the rest), delete FRAME
+- `timeline move-items --track video:1 --item N... --to FRAME [--to-track N]` (21.1.2+): leftmost item lands on FRAME, linked items follow; taken destinations are refused. Timeline markers and subtitles do NOT move; transitions may be lost.
 - `render` — presets, add DIR [--preset --name], jobs, start [IDS], delete ID, busy
 - `stills` — list, grab [--label --at], export DIR [--prefix --format --label|--index|--all], delete [--yes]
 - `color` — nodes --item N [--track --timeline --layer]

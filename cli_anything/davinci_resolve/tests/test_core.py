@@ -539,6 +539,87 @@ def with_timeline(tl, version="21.2.1"):
     return bridge(version, project=Bridge(GetCurrentTimeline=tl, GetTimelineCount=0))
 
 
+class TestMarkerGaps:
+    def timeline(self, add_ok=(True,)):
+        marks = {10: {"color": "Red", "name": "n", "note": "t", "duration": 5.0, "customData": "vimeo-review:1"}}
+        answers = list(add_ok)
+        tl = Bridge(GetMarkers=lambda: dict(marks), DeleteMarkerAtFrame=True,
+                    AddMarker=lambda *a: answers.pop(0))
+        return tl, with_timeline(tl)
+
+    def test_add_custom_data(self, monkeypatch):
+        tl, resolve = self.timeline()
+        assert invoke(monkeypatch, resolve, "marker", "add", "3", "--custom-data", "vimeo-review:9")[0] == 0
+        assert tl.log[-1] == ("AddMarker", (3, "Blue", "", "", 1, "vimeo-review:9"))
+
+    def test_set_color_keeps_everything(self, monkeypatch):
+        tl, resolve = self.timeline()
+        assert invoke(monkeypatch, resolve, "marker", "set-color", "10", "Green")[0] == 0
+        assert tl.log[-1] == ("AddMarker", (10, "Green", "n", "t", 5, "vimeo-review:1"))
+
+    def test_set_color_bad_color_deletes_nothing(self, monkeypatch):
+        tl, resolve = self.timeline()
+        assert invoke(monkeypatch, resolve, "marker", "set-color", "10", "Orange")[0] == 1
+        assert not [n for n, _ in tl.log if n == "DeleteMarkerAtFrame"]
+
+    def test_set_color_restores_original(self, monkeypatch):
+        tl, resolve = self.timeline(add_ok=(False, True))
+        code, data = invoke(monkeypatch, resolve, "marker", "set-color", "10", "Green")
+        assert code == 1 and "restored" in data["error"] and tl.log[-1][1][1] == "Red"
+
+
+class TestMoveItems:
+    def timeline(self, spans, move=None):
+        tracks = {"video": [[Item(n, s, e) for n, s, e in spans]]}
+
+        def moved(items, position, linked=True):
+            for x in items:
+                length = x.pos[1] - x.pos[0]
+                x.pos[:] = [position["startFrame"], position["startFrame"] + length]
+            return True
+
+        tl = Bridge(GetTrackCount=lambda t: len(tracks.get(t, [])), GetItemListInTrack=lambda t, n: tracks[t][n - 1],
+                    GetName="T", GetEndFrame=lambda: max(x.pos[1] for x in tracks["video"][0]),
+                    MoveItems=move or moved)
+        return tl, with_timeline(tl), tracks["video"][0]
+
+    def test_moves_one_at_a_time_through_staging(self, monkeypatch):
+        tl, resolve, row = self.timeline([("a", 0, 10), ("b", 10, 20)])
+        code, data = invoke(monkeypatch, resolve, "timeline", "move-items", "--item", "1", "--item", "2", "--to", "5")
+        assert code == 0, data
+        assert [x.pos for x in row] == [[5, 15], [15, 25]]
+        calls = [a for n, a in tl.log if n == "MoveItems"]
+        assert len(calls) == 4 and all(len(a[0]) == 1 and a[2] is False for a in calls)
+
+    def test_parking_stays_clear_of_a_far_destination(self, monkeypatch):
+        row = []
+
+        def overwriting(items, position, linked=True):  # MoveItems silently overwrites what it lands on
+            x, to = items[0], position["startFrame"]
+            length = x.pos[1] - x.pos[0]
+            row[:] = [o for o in row if o is x or o.pos[1] <= to or o.pos[0] >= to + length]
+            x.pos[:] = [to, to + length]
+            return True
+
+        _, resolve, track = self.timeline([("a", 0, 10), ("b", 10, 20)], move=overwriting)
+        row = track
+        code, data = invoke(monkeypatch, resolve, "timeline", "move-items", "--item", "1", "--item", "2",
+                            "--to", "1030")  # where a park computed from the current end alone would sit
+        assert code == 0, data
+        assert [x.pos for x in track] == [[1030, 1040], [1040, 1050]]
+
+    def test_occupied_destination_refused(self, monkeypatch):
+        tl, resolve, _ = self.timeline([("a", 0, 10), ("b", 20, 30)])
+        code, data = invoke(monkeypatch, resolve, "timeline", "move-items", "--item", "1", "--to", "15")
+        assert code == 1 and data["error_code"] == "would_overwrite"
+        assert not [n for n, _ in tl.log if n == "MoveItems"]
+
+    def test_reported_ok_but_not_moved(self, monkeypatch):
+        _, resolve, _ = self.timeline([("a", 0, 10)], move=lambda *a: True)
+        code, data = invoke(monkeypatch, resolve, "timeline", "move-items", "--item", "1", "--to", "50")
+        assert code == 1 and "stopped" in data["error"]
+
+
 class TestVersions:
     @pytest.mark.parametrize("name,expected", [("21.1.1", (21, 1, 1)), ("21.2.0", (21, 2, 0)),
                                                ("21.2.1", (21, 2, 1)), ("22.0", (22, 0, 0))])
