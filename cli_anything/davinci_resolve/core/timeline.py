@@ -693,6 +693,100 @@ _INSERTERS = {"fusion-title": "InsertFusionTitleIntoTimeline", "title": "InsertT
               "generator": "InsertGeneratorIntoTimeline", "fusion-generator": "InsertFusionGeneratorIntoTimeline"}
 
 
+def _restore_marks(tl, marks):
+    video = marks.get("video") or marks.get("all") or {}
+    if "in" in video and "out" in video:
+        tl.SetMarkInOut(video["in"], video["out"])
+
+
+def _restore_markers(tl, markers):
+    """A ripple insert drags the markers past it along: put them back where `markers` has them."""
+    for frame, marker in (tl.GetMarkers() or {}).items():
+        if markers.get(frame) != marker:
+            tl.DeleteMarkerAtFrame(frame)
+    there = tl.GetMarkers() or {}
+    lost = {f: m for f, m in markers.items() if f not in there and not tl.AddMarker(
+        f, m["color"], m.get("name", ""), m.get("note", ""), int(m.get("duration", 1)), m.get("customData", ""))}
+    if lost:
+        raise ResolveError(f"Markers LOST, re-add them: {lost}", code="markers_lost")
+
+
+def _require_free(tl, track, at, length):
+    start = tl.GetStartFrame()
+    busy = [x for x in tl.GetItemListInTrack("video", track) or [] if x.GetStart() < start + at + length and x.GetEnd() > start + at]
+    if busy:
+        raise ResolveError(f"video:{track} is not empty between frames {at} and {at + length} ({len(busy)} item(s))",
+                           code="track_occupied", hint="Pick another track or range")
+
+
+def insert_native(resolve, name, track=1, at=0, duration=None, kind="fusion-title", text=None):
+    """A real, editable title or generator on video:`track` at frame `at`, without rippling anything.
+
+    A native insert ripples whatever lies after it, so it is made past the end of the timeline, where there
+    is nothing, and then moved into place. Markers out there do get dragged along and are put back.
+    """
+    if kind not in _INSERTERS:
+        raise ResolveError(f"kind must be one of {sorted(_INSERTERS)}")
+    tl = current_timeline(resolve)
+    move = gate.method([tl], "MoveItems", "timeline insert-title --mode native", gate.V21_1_2)
+    while tl.GetTrackCount("video") < track:
+        if not tl.AddTrack("video"):
+            raise ResolveError(f"AddTrack('video') failed while creating video:{track}")
+    start = tl.GetStartFrame()
+    length = duration or 150
+    _require_free(tl, track, at, length)
+    layout = _layout(tl)
+    end = int(max([layout["end"]] + [b for key, row in layout.items() if key != "end" for _, b, _ in row])) - start
+    markers, ids = tl.GetMarkers() or {}, _ids(tl)
+    playhead_before, inout_before = tl.GetCurrentTimecode(), tl.GetMarkInOut() or {}
+    resolve.OpenPage("edit")
+    inserted = None
+    try:
+        tl.SetMarkInOut(end, end + length - 1)
+        tl.SetCurrentTimecode(_timecode(tl, start + end))
+        fn = getattr(tl, _INSERTERS[kind])
+        for _ in range(4):
+            inserted = fn(name)
+            if inserted is not None:
+                break
+            time.sleep(1)
+    finally:
+        tl.ClearMarkInOut()
+        _restore_marks(tl, inout_before)
+        tl.SetCurrentTimecode(playhead_before)
+    if inserted is None:
+        raise ResolveError(f"Insert of '{name}' failed: unknown name, or the destination track is locked", code="insert_failed")
+
+    def mine():
+        return [x for row in _rows(tl).values() for x in row if x.GetUniqueId() not in ids]
+
+    try:
+        _restore_markers(tl, markers)
+        if not move([inserted], {"trackIndex": track, "startFrame": start + at}, False):
+            raise ResolveError("MoveItems failed", code="move_failed")
+        placed = _at(_rows(tl), ("video", track), start + at)
+        if placed is None or _dur(placed) != length:
+            raise ResolveError(f"The new item is not on video:{track} at frame {at} for {length} frames", code="move_failed")
+        if text is not None:
+            done = _set_text(placed, text)
+            if done is None:
+                raise ResolveError(f"'{name}' has no Text+/Text3D tool to set text on", code="no_text_tool")
+            if not done:
+                raise ResolveError("The text read back differs from the one set", code="text_mismatch")
+        row = sorted(layout.get(("video", track), []) + [(start + at, placed.GetEnd(), placed.GetName())])
+        after = _layout(tl)
+        if {k: v for k, v in after.items() if k != "end"} != {**{k: v for k, v in layout.items() if k != "end"}, ("video", track): row}:
+            raise ResolveError("Other items changed while inserting", code="layout_changed")
+    except ResolveError as err:
+        left = mine()
+        if left:
+            tl.DeleteClips(left, False)
+        gone = not mine()
+        raise ResolveError(f"{err}. " + ("The new item was removed again" if gone else "The new item is still there: remove it"),
+                           code=err.code)
+    return {"title": placed.GetName(), "track": f"video:{track}", "start": at, "duration": length}
+
+
 def insert_title(resolve, name, track=1, at=0, duration=None, kind="fusion-title"):
     """Put a title or generator on video track `track` at timeline-relative frame `at` for `duration` frames, no ripple.
 
@@ -740,9 +834,7 @@ def insert_title(resolve, name, track=1, at=0, duration=None, kind="fusion-title
         for k, state in locks.items():
             tl.SetTrackLock(*k, state)
         tl.ClearMarkInOut()
-        video = inout_before.get("video") or inout_before.get("all") or {}
-        if "in" in video and "out" in video:
-            tl.SetMarkInOut(video["in"], video["out"])
+        _restore_marks(tl, inout_before)
         tl.SetCurrentTimecode(playhead_before)
     if inserted is None:
         raise ResolveError(f"Insert of '{name}' failed: unknown name, or Resolve's destination track is locked/unusable",
@@ -793,10 +885,7 @@ def insert_compound(resolve, name, track=1, at=0, duration=None, kind="fusion-ti
     pool = project.GetMediaPool()
     start = target.GetStartFrame()
     length = duration or 150
-    busy = [x for x in target.GetItemListInTrack("video", track) or [] if x.GetStart() < start + at + length and x.GetEnd() > start + at]
-    if busy:
-        raise ResolveError(f"video:{track} is not empty between frames {at} and {at + length} ({len(busy)} item(s))",
-                           code="track_occupied", hint="Pick another track or range")
+    _require_free(target, track, at, length)
     layout = _layout(target)
     tag = uuid.uuid4().hex[:6]
     scratch = pool.CreateEmptyTimeline(f"zz_cli_scratch_{tag}")

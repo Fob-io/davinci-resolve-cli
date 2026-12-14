@@ -10,7 +10,9 @@ import re
 
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError
 
+V21_1 = (21, 1, 0)
 V21_1_2 = (21, 1, 2)
+V21_2 = (21, 2, 0)
 V21_2_1 = (21, 2, 1)
 
 # Whole commands: command path (or a group prefix) -> first Resolve version that has the API.
@@ -18,6 +20,8 @@ MIN_VERSIONS = {
     "effects search": V21_1_2,
     "item effects": V21_1_2,
     "timeline move-items": V21_1_2,
+    "timeline add-transition": V21_1,
+    "timeline frames": V21_2,
     "render workstations": V21_2_1,
     "render get-workstation": V21_2_1,
     "render set-workstation": V21_2_1,

@@ -927,3 +927,287 @@ class TestNew2121:
         assert data["dry_run"] is True
         for cmd in ("render workstations", "render get-workstation", "timeline by-id", "item by-id"):
             assert not invoke(monkeypatch, None, "schema", "show", *cmd.split())[1]["mutating"]
+
+
+class Clip(Item):
+    """An item that can be split, listed with its track, and (with `kind`) be a transition."""
+
+    def __init__(self, uid, start, end, track=("video", 1), kind=None, **extra):
+        self.track, self.kind = track, kind
+        extra.setdefault("GetProperty", lambda: {"TransitionType": kind} if kind else {})
+        extra.setdefault("GetDuration", lambda: self.pos[1] - self.pos[0])
+        super().__init__(uid, start, end, GetTrackTypeAndIndex=lambda: list(track), **extra)
+
+
+class EditTimeline(Bridge):
+    """Enough of the Edit page: a 1-frame insert splits every track, DeleteClips ripples."""
+
+    def __init__(self, clips, markers=(), locked=(), split=True):
+        self.clips, self.markers = list(clips), {f: {"color": "Red", "name": f"m{f}"} for f in markers}
+        self.marks, self.playhead, self.split, self.locked = {}, 0, split, set(locked)
+        names = ("GetName", "GetStartFrame", "GetEndFrame", "GetSetting", "GetTrackCount", "GetItemListInTrack",
+                 "GetIsTrackLocked", "GetMarkers", "GetMarkInOut", "SetMarkInOut", "ClearMarkInOut",
+                 "SetCurrentTimecode", "InsertGeneratorIntoTimeline", "DeleteClips", "Export", "ExportThumbnails")
+        super().__init__(**{n: getattr(self, "_" + n) for n in names})
+
+    def _GetName(self):
+        return "T"
+
+    def _GetStartFrame(self):
+        return 0
+
+    def _GetEndFrame(self):
+        return max(c.pos[1] for c in self.clips)
+
+    def _GetSetting(self, key):
+        return {"timelineFrameRate": "25"}.get(key, "0")
+
+    def _GetTrackCount(self, kind):
+        return max([c.track[1] for c in self.clips if c.track[0] == kind], default=0)
+
+    def _GetItemListInTrack(self, kind, n):
+        return sorted((c for c in self.clips if c.track == (kind, n)), key=lambda c: c.pos[0])
+
+    def _GetIsTrackLocked(self, kind, n):
+        return (kind, n) in self.locked
+
+    def _GetMarkers(self):
+        return dict(self.markers)
+
+    def _GetMarkInOut(self):
+        return dict(self.marks)
+
+    def _SetMarkInOut(self, a, b):
+        self.marks = {"video": {"in": a, "out": b}}
+        return True
+
+    def _ClearMarkInOut(self):
+        self.marks = {}
+        return True
+
+    def _SetCurrentTimecode(self, timecode):
+        h, m, s, f = map(int, timecode.split(":"))
+        self.playhead = ((h * 60 + m) * 60 + s) * 25 + f
+        return True
+
+    def _InsertGeneratorIntoTimeline(self, name):
+        at = self.marks["video"]["in"]
+        for c in list(self.clips):
+            if self.split and c.pos[0] < at < c.pos[1]:
+                self.clips.append(Clip(c.GetUniqueId() + "'", at, c.pos[1], c.track, c.kind, name=c.GetName()))
+                c.pos[1] = at
+        for c in self.clips:
+            if c.pos[0] >= at:
+                c.pos[:] = [c.pos[0] + 1, c.pos[1] + 1]
+        made = Clip("helper", at, at + 1, ("video", 1))
+        self.clips.append(made)
+        return made
+
+    def _DeleteClips(self, items, ripple):
+        if not items:
+            return False
+        a, b = min(i.pos[0] for i in items), max(i.pos[1] for i in items)
+        for i in items:
+            self.clips.remove(i)
+        if ripple:
+            for c in self.clips:
+                if c.pos[0] >= b:
+                    c.pos[:] = [c.pos[0] - (b - a), c.pos[1] - (b - a)]
+            if items[0].GetUniqueId() != "helper":
+                self.markers = {f if f < a else f - (b - a): m for f, m in self.markers.items() if not a <= f < b}
+        return True
+
+    def _Export(self, path, fmt):
+        open(path, "w").write("drt")
+        return True
+
+    def _ExportThumbnails(self, frames, options):
+        return {"success": True, "columns": 1, "rows": len(frames)}
+
+
+def edit_resolve(tl):
+    resolve = with_timeline(tl)
+    resolve._methods.update(OpenPage=True, EXPORT_DRT="drt")
+    resolve.EXPORT_DRT = "drt"
+    return resolve
+
+
+class TestCut:
+    def clips(self):
+        return [Clip("a", 0, 100), Clip("b", 100, 200), Clip("late", 150, 180, ("audio", 2)),
+                Clip("music", 0, 200, ("audio", 1))]
+
+    def test_cuts_every_track_and_reports(self, monkeypatch, tmp_path):
+        tl = EditTimeline(self.clips(), markers=(10, 60, 120))
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "cut", "--from", "50", "--to", "80",
+                            "--backup", str(tmp_path / "b.drt"), "--yes")
+        assert code == 0, data
+        spans = sorted((c.track, *c.pos) for c in tl.clips)
+        assert spans == [(("audio", 1), 0, 50), (("audio", 1), 50, 170), (("audio", 2), 120, 150),
+                         (("video", 1), 0, 50), (("video", 1), 50, 70), (("video", 1), 70, 170)]
+        assert sorted(tl.markers) == [10, 90] and data["markers_removed"] == 1 and "warning" not in data
+        assert (tmp_path / "b.drt").exists() and data["backup"] == str(tmp_path / "b.drt")
+
+    def test_marker_on_a_cut_point_is_put_back(self, monkeypatch, tmp_path):
+        tl = EditTimeline(self.clips(), markers=(80,))
+        ripple = tl._DeleteClips
+
+        def drops_it(items, flag):  # a marker sitting on --to gets lost with the removed range
+            done = ripple(items, flag)
+            if items[0].GetUniqueId() != "helper":
+                tl.markers.clear()
+            return done
+
+        tl._methods.update(DeleteClips=drops_it, DeleteMarkerAtFrame=lambda f: tl.markers.pop(f, None) is not None,
+                           AddMarker=lambda f, c, n, *a: tl.markers.update({f: {"color": c, "name": n}}) or True)
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "cut", "--from", "50", "--to", "80",
+                            "--backup", str(tmp_path / "b.drt"), "--yes")
+        assert code == 0, data
+        assert data["markers_repaired"] and tl.markers == {50: {"color": "Red", "name": "m80"}}
+
+    @pytest.mark.parametrize("extra,kwargs,code", [
+        ([], {"locked": {("audio", 1)}}, "track_locked"),
+        ([Clip("x", 70, 90, ("video", 1), "Cross Dissolve")], {}, "inside_transition"),
+    ])
+    def test_refused_before_anything_changes(self, monkeypatch, tmp_path, extra, kwargs, code):
+        tl = EditTimeline(self.clips() + extra, **kwargs)
+        rc, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "cut", "--from", "50", "--to", "80",
+                          "--backup", str(tmp_path / "b.drt"), "--yes")
+        assert rc == 1 and data["error_code"] == code
+        assert not [n for n, _ in tl.log if n in ("DeleteClips", "InsertGeneratorIntoTimeline")]
+
+    def test_needs_yes(self, monkeypatch):
+        tl = EditTimeline(self.clips())
+        rc, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "cut", "--from", "1", "--to", "2")
+        assert rc == 1 and "--yes" in data["error"] and not tl.log
+
+    def test_unsplit_track_stops_before_removing(self, monkeypatch, tmp_path):
+        tl = EditTimeline(self.clips(), split=False)
+        rc, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "cut", "--from", "50", "--to", "80",
+                          "--backup", str(tmp_path / "b.drt"), "--yes")
+        assert rc == 1 and data["error_code"] == "not_split" and "b.drt" in data["error"]
+        assert {c.GetUniqueId() for c in tl.clips} == {"a", "b", "late", "music"}
+
+
+class TestAddTransition:
+    def timeline(self, fail=()):
+        calls = []
+
+        def clip(uid, start, end, track=("video", 1), **extra):
+            def add(options):
+                calls.append((uid, options))
+                if (uid, options["position"]) in fail:
+                    return None
+                return Clip("t", start, end, track, options["type"])
+            return Clip(uid, start, end, track, AddTransition=add, **extra)
+
+        sound = clip("au", 0, 100, ("audio", 1))
+        tl = EditTimeline([clip("v1", 0, 100, linked=[sound]), clip("v2", 100, 200), sound])
+        return tl, edit_resolve(tl), calls
+
+    def test_crossfade_at_a_cut_and_fade_on_a_free_edge(self, monkeypatch):
+        _, resolve, calls = self.timeline()
+        code, data = invoke(monkeypatch, resolve, "timeline", "add-transition", "--item", "1", "--edge", "both",
+                            "--with-audio")
+        assert code == 0, data
+        got = [(u, o["position"], o["alignment"], o["type"], o["category"], o["duration"]) for u, o in calls]
+        assert got == [("v1", "start", "right", "Cross Dissolve", "simple", 25),
+                       ("v1", "end", "center", "Cross Dissolve", "simple", 25),
+                       ("au", "start", "right", "Cross Fade 0 dB", "audio", 25),
+                       ("au", "end", "left", "Cross Fade 0 dB", "audio", 25)]
+
+    def test_audio_track_takes_type(self, monkeypatch):
+        _, resolve, calls = self.timeline()
+        code, data = invoke(monkeypatch, resolve, "timeline", "add-transition", "--track", "audio:1", "--item", "1",
+                            "--type", "Cross Fade 0 dB", "--duration", "10")
+        assert code == 0, data
+        assert calls[0][1] == {"type": "Cross Fade 0 dB", "category": "audio", "position": "end", "duration": 10,
+                               "alignment": "left"}
+
+    def test_failure_removes_what_was_added(self, monkeypatch):
+        tl, resolve, _ = self.timeline(fail={("au", "end")})
+        deleted = []
+        tl._methods["DeleteClips"] = lambda items, ripple: deleted.append((len(items), ripple)) or True
+        code, data = invoke(monkeypatch, resolve, "timeline", "add-transition", "--item", "1", "--with-audio")
+        assert code == 1 and data["error_code"] == "transition_failed" and deleted == [(1, False)]
+
+
+class TestFrames:
+    def test_cuts_are_labelled_and_paged(self, monkeypatch, tmp_path):
+        tl = EditTimeline([Clip("a", 0, 100), Clip("b", 100, 200), Clip("x", 90, 110, ("video", 1), "Cross Dissolve"),
+                           Clip("c", 30, 60, ("video", 2))])
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "frames", str(tmp_path / "g.png"), "--cuts",
+                            "--at", "5", "--per-sheet", "3")
+        assert code == 0, data
+        assert [s["frames"] for s in data["sheets"]] == [[0, 5, 30], [60, 100]]
+        assert data["sheets"][1]["path"].endswith("g-2.png")
+        first = [a for n, a in tl.log if n == "ExportThumbnails"][0][0][1]
+        assert first == {"frameOffset": 5, "label": "5  00:00:00:05"}
+
+    def test_outside_the_timeline(self, monkeypatch, tmp_path):
+        tl = EditTimeline([Clip("a", 0, 100)])
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "frames", str(tmp_path / "g.png"), "--at", "100")
+        assert code == 1 and data["error_code"] == "bad_range"
+
+
+class TestNativeTitle:
+    def test_moved_into_place_and_markers_put_back(self, monkeypatch):
+        markers = {500: {"color": "Red", "name": "far", "note": "", "duration": 1, "customData": "cd"}}
+        clips = [Clip("a", 0, 100)]
+
+        def insert(name):
+            made = Clip("new", 100, 150)
+            clips.append(made)
+            markers[550] = markers.pop(500)
+            return made
+
+        def move(items, position, linked):
+            x = items[0]
+            x.track = ("video", position["trackIndex"])
+            x.pos[:] = [position["startFrame"], position["startFrame"] + 50]
+            return True
+
+        tl = EditTimeline(clips)
+        tl.clips = clips
+        tl._methods.update(InsertFusionTitleIntoTimeline=insert, MoveItems=move, AddTrack=lambda t: clips.append(Clip("z", 0, 1, (t, 2))) or True,
+                           GetMarkers=lambda: dict(markers), DeleteMarkerAtFrame=lambda f: markers.pop(f) is not None,
+                           AddMarker=lambda f, c, n, note, d, cd: markers.update({f: {"color": c, "name": n, "note": note,
+                                                                                    "duration": d, "customData": cd}}) or True,
+                           GetCurrentTimecode="00:00:00:00")
+        clips.append(Clip("v2", 0, 10, ("video", 2)))
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "insert-title", "Text+", "--mode", "native",
+                            "--track", "2", "--at", "20", "--duration", "50")
+        assert code == 0, data
+        assert data["track"] == "video:2" and data["start"] == 20 and list(markers) == [500]
+
+
+class TestAutomix:
+    def run(self, monkeypatch, dialogs):
+        from cli_anything.davinci_resolve.core import edit
+        keys, volume, states = [], [None], iter(dialogs)
+        clip = Clip("v", 0, 10, ("audio", 1), GetProperty=lambda *a: volume[0])
+
+        def press(key):
+            keys.append(key)
+            if key == edit._RETURN_KEY:
+                volume[0] = -9.8
+
+        monkeypatch.setattr(edit.sys, "platform", "darwin")
+        monkeypatch.setattr(edit, "_press", press)
+        monkeypatch.setattr(edit, "_dialogs", lambda: next(states))
+        monkeypatch.setattr(edit.time, "sleep", lambda s: None)
+        clock = iter(range(0, 1000, 6))
+        monkeypatch.setattr(edit.time, "monotonic", lambda: next(clock))
+        resolve = edit_resolve(EditTimeline([clip]))
+        resolve._methods["GetCurrentPage"] = "edit"
+        code, data = invoke(monkeypatch, resolve, "timeline", "automix")
+        return code, data, keys
+
+    def test_confirms_the_dialog_and_reports_volumes(self, monkeypatch):
+        code, data, keys = self.run(monkeypatch, [0, 1, 1, 0, 0])
+        assert code == 0 and len(keys) == 2, data
+        assert data["clips"] == [{"track": "audio:1", "name": "v", "volume": -9.8}]
+
+    def test_no_dialog_means_no_return(self, monkeypatch):
+        code, data, keys = self.run(monkeypatch, [0, 0, 0, 0, 0, 0])
+        assert code == 1 and data["error_code"] == "keys_failed" and len(keys) == 1
