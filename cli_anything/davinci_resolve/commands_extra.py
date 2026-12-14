@@ -5,7 +5,7 @@ import json
 
 import click
 
-from cli_anything.davinci_resolve.core import color, effects, fusion, library, media, presets, render, timeline, titem
+from cli_anything.davinci_resolve.core import color, edit, effects, fusion, library, media, presets, render, timeline, titem
 from cli_anything.davinci_resolve.core import timeline as timeline_core
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError
 
@@ -160,17 +160,63 @@ def register(cli, run, item_selector, groups):
     @click.option("--at", type=int, default=0, show_default=True, help="Timeline-relative start frame.")
     @click.option("--duration", type=int, help="Length in frames (default 150).")
     @click.option("--kind", type=click.Choice(["fusion-title", "title", "generator", "fusion-generator"]), default="fusion-title", show_default=True)
-    @click.option("--text", help="Text+ text (compound mode only).")
-    @click.option("--mode", type=click.Choice(["compound", "ripple"]), default="compound", show_default=True,
-                  help="compound: made in a scratch timeline, wrapped in a compound clip, appended at an exact frame, never ripples. "
+    @click.option("--text", help="Text+ text (compound and native modes).")
+    @click.option("--mode", type=click.Choice(["compound", "native", "ripple"]), default="native", show_default=True,
+                  help="native: a real editable title on the track, made past the end and moved into place, no ripple. "
+                       "compound: made in a scratch timeline, wrapped in a compound clip, appended at an exact frame, never ripples. "
                        "ripple: native Resolve insert; it can shift or trim other tracks and subtitles even when locked.")
     @click.pass_context
     def _(ctx, name, track, at, duration, kind, text, mode):
         """Place a title or generator (e.g. --kind generator "Solid Color") on a track at a frame."""
         if mode == "ripple":
             run(ctx, timeline.insert_title, name, track, at, duration, kind)
+        elif mode == "native":
+            run(ctx, timeline.insert_native, name, track, at, duration, kind, text)
         else:
             run(ctx, timeline.insert_compound, name, track, at, duration, kind, text)
+
+    @tg.command("cut")
+    @click.option("--from", "start", type=int, required=True, help="First frame to remove, relative to the timeline start.")
+    @click.option("--to", "end", type=int, required=True, help="First frame to keep after it.")
+    @click.option("--backup", type=click.Path(), help="Where to write the .drt backup (default: ~/.cli-anything-davinci-resolve/backups).")
+    @_yes
+    @click.pass_context
+    def _(ctx, start, end, backup, yes):
+        """Ripple cut: remove frames [FROM, TO) from every track and close the gap."""
+        run(ctx, edit.cut, start, end, yes, backup)
+
+    @tg.command("add-transition")
+    @sel
+    @click.option("--edge", type=click.Choice(["start", "end", "both"]), default="end", show_default=True)
+    @click.option("--duration", type=click.IntRange(min=1), help="Frames (default: 1 second).")
+    @click.option("--type", "name", help="Transition name (default: 'Cross Dissolve' on video, 'Cross Fade 0 dB' on audio).")
+    @click.option("--category", type=click.Choice(["simple", "fusion", "ofx"]), help="Video transitions only (default: simple).")
+    @click.option("--align", type=click.Choice(["left", "center", "right"]),
+                  help="Against the edge: left ends there, right starts there (default: center at a cut, a fade elsewhere).")
+    @click.option("--with-audio", is_flag=True, help="Also crossfade the linked audio.")
+    @click.option("--audio-type", help="With --with-audio: the audio transition name.")
+    @click.pass_context
+    def _(ctx, timeline, track, item, edge, duration, name, category, align, with_audio, audio_type):
+        """Video or audio transition on an item: crossfade at a cut, fade in/out on a free edge."""
+        run(ctx, edit.add_transition, timeline, track, item, edge, duration, name, category, align, with_audio, audio_type)
+
+    @tg.command("automix")
+    @click.option("--wait", type=click.IntRange(min=1), default=600, show_default=True, help="Seconds to wait for the mix.")
+    @click.pass_context
+    def _(ctx, wait):
+        """AI Audio Assistant auto mix (Control+M, macOS): takes the keyboard for a few seconds."""
+        run(ctx, edit.automix, wait)
+
+    @tg.command("frames")
+    @click.argument("path", type=click.Path())
+    @click.option("--at", type=int, multiple=True, help="Timeline-relative frame (repeatable).")
+    @click.option("--cuts", is_flag=True, help="Every video cut.")
+    @click.option("--max-dimension", type=click.IntRange(min=200), default=2000, show_default=True, help="Longest side of a sheet.")
+    @click.option("--per-sheet", type=click.IntRange(min=1), default=36, show_default=True)
+    @click.pass_context
+    def _(ctx, path, at, cuts, max_dimension, per_sheet):
+        """Grid image of timeline frames, labelled with frame and timecode (PATH .png or .jpg)."""
+        run(ctx, edit.frames, path, at, cuts, max_dimension, per_sheet)
 
     @tg.command("fusion-clip")
     @click.option("--track", default="video:1", show_default=True, help="Track like video:1.")

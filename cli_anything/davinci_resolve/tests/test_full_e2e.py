@@ -639,7 +639,7 @@ class TestClipWorkflowRequestsE2E:
         jrun("timeline", "add-track", "subtitle")
         info_before = jrun("timeline", "info")
         placed = jrun("timeline", "insert-title", "Text+", "--track", "4", "--at", "5", "--duration", "20", "--text", "Ciao")
-        assert placed["track"] == "video:4" and placed["start"] == 5 and placed["result"]["exact"]
+        assert placed["track"] == "video:4" and placed["start"] == 5
         assert jrun("timeline", "items", "--type", "video", "--track", "1") == layout_before
         assert jrun("timeline", "info")["end_frame"] == info_before["end_frame"]
         gen = jrun("timeline", "insert-title", "Solid Color", "--kind", "generator", "--track", "5", "--at", "0", "--duration", "10")
