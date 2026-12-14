@@ -31,8 +31,8 @@ def _stable_ts():
 def _probe(timeout=20):
     """Ask Resolve for its status in a child process: a hung Resolve blocks the caller, so it must be killable."""
     try:
-        out = subprocess.run([sys.executable, "-m", "cli_anything.davinci_resolve", "--json", "--call-timeout", "0", "status"],
-                             capture_output=True, text=True, timeout=timeout)
+        out = subprocess.run([sys.executable, "-X", "utf8", "-m", "cli_anything.davinci_resolve", "--json", "--call-timeout", "0", "status"],
+                             capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return None
     if out.returncode == 0:

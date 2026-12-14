@@ -482,6 +482,9 @@ class TestColorAndApiReceivers:
 
 # ---- version gating and Resolve 21.2.1 -------------------------------------------
 import json
+import os
+import subprocess
+import sys
 
 from click.testing import CliRunner
 
@@ -537,6 +540,41 @@ def timeline_of(tracks):
 
 def with_timeline(tl, version="21.2.1"):
     return bridge(version, project=Bridge(GetCurrentTimeline=tl, GetTimelineCount=0))
+
+
+_ASCII_SHELL_TRANSCRIBE = """
+import sys
+from unittest.mock import MagicMock
+from cli_anything.davinci_resolve import davinci_resolve_cli as root
+from cli_anything.davinci_resolve.core import subtitles
+tl = MagicMock()
+tl.GetSetting.return_value = "25"
+tl.GetStartFrame.return_value = 0
+resolve = MagicMock()
+resolve.GetProjectManager.return_value.GetCurrentProject.return_value.GetCurrentTimeline.return_value = tl
+root.connect = lambda: resolve
+subtitles._python_with_stable_ts = lambda: sys.executable
+root.cli(["--json", "subs", "transcribe", sys.argv[1]], obj={})
+"""
+
+_FAKE_STABLE_WHISPER = """
+from types import SimpleNamespace as N
+def load_model(name):
+    word = N(word="perch\\u00e9", start=0.0, end=1.0)
+    return N(transcribe=lambda *a, **k: N(text=word.word, segments=[N(words=[word])]))
+"""
+
+
+def test_transcribe_works_in_a_shell_without_utf8(tmp_path):
+    (tmp_path / "stable_whisper.py").write_text(_FAKE_STABLE_WHISPER, encoding="utf-8")
+    env = {**os.environ, "LC_ALL": "C", "LANG": "C", "PYTHONUTF8": "0",
+           "PYTHONPATH": os.pathsep.join([str(tmp_path), os.getcwd()])}
+    env.pop("PYTHONIOENCODING", None)
+    wav = str(tmp_path / "v.wav")
+    out = subprocess.run([sys.executable, "-c", _ASCII_SHELL_TRANSCRIBE, wav], env=env, capture_output=True)
+    assert out.returncode == 0, out.stdout + out.stderr[-800:]
+    assert json.loads(out.stdout)["text"] == "perch\u00e9"
+    assert json.loads((tmp_path / "v.wav.words.json").read_text(encoding="utf-8"))[0][0] == "perch\u00e9"
 
 
 class TestMarkerGaps:
