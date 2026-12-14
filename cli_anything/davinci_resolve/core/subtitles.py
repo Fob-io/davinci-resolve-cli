@@ -28,7 +28,7 @@ import json, sys, stable_whisper
 wav, fps, start, model = sys.argv[1], float(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 r = stable_whisper.load_model(model).transcribe(wav, language="it", fp16=False, verbose=None)
 ws = [(w.word.strip(), round(w.start * fps) + start, round(w.end * fps) + start) for s in r.segments for w in s.words]
-json.dump(ws, open(wav + ".words.json", "w"), ensure_ascii=False)
+json.dump(ws, open(wav + ".words.json", "w", encoding="utf-8"), ensure_ascii=False)
 print(json.dumps({"words": len(ws), "json": wav + ".words.json", "text": r.text}, ensure_ascii=False))
 """
 
@@ -203,8 +203,9 @@ def transcribe(resolve, wav, model="large-v3-turbo"):
             "No Python with stable_whisper found. Install (ask first): "
             "python3 -m venv ~/venv-subs && ~/venv-subs/bin/pip install stable-ts"
         )
-    r = subprocess.run([py, "-c", _TRANSCRIBE, wav, str(_fps(tl)), str(tl.GetStartFrame()), model],
-                       capture_output=True, text=True)
+    # utf-8 on both ends: a shell without a UTF-8 locale would otherwise read and write Italian as ASCII
+    r = subprocess.run([py, "-X", "utf8", "-c", _TRANSCRIBE, wav, str(_fps(tl)), str(tl.GetStartFrame()), model],
+                       capture_output=True, encoding="utf-8", errors="replace")
     if r.returncode:
         raise ResolveError(f"stable-ts failed: {r.stderr[-400:]}")
     return json.loads(r.stdout.strip().splitlines()[-1])
