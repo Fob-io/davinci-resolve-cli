@@ -1211,3 +1211,72 @@ class TestAutomix:
     def test_no_dialog_means_no_return(self, monkeypatch):
         code, data, keys = self.run(monkeypatch, [0, 0, 0, 0, 0, 0])
         assert code == 1 and data["error_code"] == "keys_failed" and len(keys) == 1
+
+
+class TestSilenceLoudnessCompound:
+    def _clip(self, name="A"):
+        clip = MagicMock()
+        clip.GetName.return_value = name
+        return clip
+
+    def _setup(self, clip, items_after):
+        resolve, _, proj = fake_resolve()
+        tl = proj.GetCurrentTimeline.return_value
+        tl.GetItemListInTrack.side_effect = [[clip], [clip], items_after]
+        return resolve, tl
+
+    def test_silence_needs_yes_and_audio(self):
+        from cli_anything.davinci_resolve.core import edit
+        resolve, _, _ = fake_resolve()
+        with pytest.raises(ResolveError, match="--yes"):
+            edit.remove_silence(resolve, None, "audio:1", 1)
+        with pytest.raises(ResolveError, match="audio"):
+            edit.remove_silence(resolve, None, "video:1", 1, yes=True)
+        with pytest.raises(ResolveError, match="threshold"):
+            edit.remove_silence(resolve, None, "audio:1", 1, threshold=20, yes=True)
+
+    def test_silence_reports_vanished_clip(self, tmp_path, monkeypatch):
+        from cli_anything.davinci_resolve.core import edit
+        clip = self._clip()
+        resolve, tl = self._setup(clip, [])
+        tl.Export.side_effect = lambda path, kind: open(path, "w").close() or True
+        clip.RippleDeleteSilence.return_value = True
+        with pytest.raises(ResolveError, match="disappeared") as err:
+            edit.remove_silence(resolve, None, "audio:1", 1, yes=True, backup=str(tmp_path / "b.drt"))
+        assert err.value.code == "clip_vanished" and "b.drt" in str(err.value)
+
+    def test_silence_ok_passes_options(self, tmp_path):
+        from cli_anything.davinci_resolve.core import edit
+        clip = self._clip()
+        resolve, tl = self._setup(clip, [clip, clip, clip])
+        tl.Export.side_effect = lambda path, kind: open(path, "w").close() or True
+        clip.RippleDeleteSilence.return_value = True
+        out = edit.remove_silence(resolve, None, "audio:1", 1, threshold=-30, min_frames=12, pre_head=3,
+                                  yes=True, backup=str(tmp_path / "b.drt"))
+        clip.RippleDeleteSilence.assert_called_once_with(
+            {"threshold": -30, "preHead": 3, "postTail": 0, "crossFadeAudio": False, "minimumToStrip": 12})
+        assert (out["items_before"], out["items_after"]) == (1, 3)
+
+    def test_loudness_unknown_standard_and_silent(self):
+        from cli_anything.davinci_resolve.core import titem
+        clip = self._clip()
+        resolve, _, proj = fake_resolve()
+        tl = proj.GetCurrentTimeline.return_value
+        tl.GetItemListInTrack.return_value = [clip]
+        tl.GetNormalizeAudioModes.return_value = ["Sample Peak Program", "EBU R128", "ITU-R BS.1770-4"]
+        with pytest.raises(ResolveError, match="Valid"):
+            titem.loudness(resolve, None, "audio:1", 1, "True Peak")
+        clip.AnalyzeAudioLevels.return_value = {"Integrated": -13.08, "TruePeak": -1.01}
+        assert titem.loudness(resolve, None, "audio:1", 1)["integrated_lufs"] == -13.08
+        clip.AnalyzeAudioLevels.return_value = {"Integrated": -100.0, "TruePeak": -100.0}
+        assert titem.loudness(resolve, None, "audio:1", 1)["integrated_lufs"] is None
+
+    def test_compound_requires_compound_clip(self):
+        from cli_anything.davinci_resolve.core import compound
+        clip = self._clip("Plain")
+        clip.GetCompoundClip.return_value = None
+        resolve, _, proj = fake_resolve()
+        proj.GetCurrentTimeline.return_value.GetItemListInTrack.return_value = [clip]
+        with pytest.raises(ResolveError, match="not a compound") as err:
+            compound.info(resolve, None, "video:1", 1)
+        assert err.value.code == "not_compound"

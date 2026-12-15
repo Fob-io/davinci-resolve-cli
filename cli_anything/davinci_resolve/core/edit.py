@@ -30,6 +30,16 @@ def _spanning(spans, frame):
     return [f"{t}:{n} '{name}'" for (t, n), row in spans.items() for s, e, name in row if s < frame < e]
 
 
+def _backup(resolve, tl, backup=None):
+    """Write a .drt of the timeline (default folder BACKUP_DIR) and return its path; nothing changes if it fails."""
+    path = os.path.abspath(os.path.expanduser(backup or os.path.join(
+        BACKUP_DIR, f"{tl.GetName()}-{time.strftime('%Y%m%d-%H%M%S')}.drt".replace(os.sep, "_"))))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not tl.Export(path, resolve.EXPORT_DRT) or not os.path.exists(path):
+        raise ResolveError(f"Backup to '{path}' failed: nothing was changed", code="backup_failed")
+    return path
+
+
 # ---- ripple cut ----------------------------------------------------------------
 
 def _razor(tl, base, frame):
@@ -95,11 +105,7 @@ def cut(resolve, start, end, yes=False, backup=None):
                        for s, e, name in row if s < a < e or s < b < e]
     markers = tl.GetMarkers() or {}
 
-    path = os.path.abspath(os.path.expanduser(backup or os.path.join(
-        BACKUP_DIR, f"{tl.GetName()}-{time.strftime('%Y%m%d-%H%M%S')}.drt".replace(os.sep, "_"))))
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    if not tl.Export(path, resolve.EXPORT_DRT) or not os.path.exists(path):
-        raise ResolveError(f"Backup to '{path}' failed: nothing was changed", code="backup_failed")
+    path = _backup(resolve, tl, backup)
     restore = f"Restore with: timeline import '{path}'"
 
     resolve.OpenPage("edit")
@@ -313,3 +319,41 @@ def automix(resolve, wait=600):
     if not changed:
         result["warning"] = "No clip volume changed: check the timeline"
     return result
+
+
+# ---- remove silence --------------------------------------------------------------
+
+def remove_silence(resolve, timeline, track, item, threshold=-25.0, min_frames=None, pre_head=0, post_tail=0,
+                   crossfade=False, yes=False, backup=None):
+    """TimelineItem.RippleDeleteSilence on an audio clip: silent parts go, the rest closes up, linked video follows.
+
+    A .drt backup comes first. Resolve once deleted the whole clip on one run in about eight, so the
+    track is counted before and after and a vanished clip is reported with the restore command.
+    """
+    if not yes:
+        raise ResolveError("remove-silence ripple-deletes parts of the clip and shifts later items. Re-run with --yes to confirm")
+    if not track.startswith("audio:"):
+        raise ResolveError("remove-silence works on an audio item: pass --track audio:N", code="not_audio")
+    if not -100.0 <= threshold <= 10.0:
+        raise ResolveError("--threshold must be between -100 and 10 dB", code="bad_threshold")
+    project = current_project(resolve)
+    tl = find_timeline(project, timeline)
+    clip = find_item(project, timeline, track, item)
+    run = gate.method([clip], "RippleDeleteSilence", "timeline remove-silence", gate.V21_1_2)
+    options = {"threshold": threshold, "preHead": pre_head, "postTail": post_tail, "crossFadeAudio": crossfade}
+    if min_frames is not None:
+        options["minimumToStrip"] = min_frames
+    kind, _, number = track.partition(":")
+    name = clip.GetName()
+    before = len(tl.GetItemListInTrack(kind, int(number)) or [])
+    path = _backup(resolve, tl, backup)
+    restore = f"Restore with: timeline import '{path}'"
+    if not run(options):
+        raise ResolveError(f"RippleDeleteSilence returned False for '{name}' (no silence found, or not an audio clip). {restore}",
+                           code="silence_failed", hint=restore)
+    after = tl.GetItemListInTrack(kind, int(number)) or []
+    if len(after) < before:
+        raise ResolveError(f"'{name}' disappeared from {track} ({before} items before, {len(after)} after). {restore}",
+                           code="clip_vanished", hint=restore)
+    return {"clip": name, "track": track, "items_before": before, "items_after": len(after), "options": options,
+            "backup": path}
