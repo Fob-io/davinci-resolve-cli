@@ -5,7 +5,7 @@ import json
 
 import click
 
-from cli_anything.davinci_resolve.core import color, edit, effects, fusion, library, media, presets, render, timeline, titem
+from cli_anything.davinci_resolve.core import color, compound, edit, effects, fusion, library, media, presets, render, timeline, titem
 from cli_anything.davinci_resolve.core import timeline as timeline_core
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError
 
@@ -184,6 +184,22 @@ def register(cli, run, item_selector, groups):
     def _(ctx, start, end, backup, yes):
         """Ripple cut: remove frames [FROM, TO) from every track and close the gap."""
         run(ctx, edit.cut, start, end, yes, backup)
+
+    @tg.command("remove-silence")
+    @click.option("--track", required=True, help="Audio track like audio:1.")
+    @click.option("--item", type=int, required=True, help="1-based item on the track.")
+    @click.option("--timeline", help="Timeline name (default: current).")
+    @click.option("--threshold", type=float, default=-25.0, show_default=True, help="Silence level in dB (-100 to 10).")
+    @click.option("--min-frames", type=click.IntRange(min=1), help="Shortest silence to remove, in frames (default: one second).")
+    @click.option("--pre-head", type=click.IntRange(min=0), default=0, show_default=True, help="Frames of silence kept before speech.")
+    @click.option("--post-tail", type=click.IntRange(min=0), default=0, show_default=True, help="Frames of silence kept after speech.")
+    @click.option("--crossfade", is_flag=True, help="Cross-fade the audio at the new cuts.")
+    @click.option("--backup", type=click.Path(), help="Where to write the .drt backup (default: ~/.cli-anything-davinci-resolve/backups).")
+    @_yes
+    @click.pass_context
+    def _(ctx, track, item, timeline, threshold, min_frames, pre_head, post_tail, crossfade, backup, yes):
+        """Cut the silences out of an audio clip and close the gaps (RippleDeleteSilence), with backup and vanish check."""
+        run(ctx, edit.remove_silence, timeline, track, item, threshold, min_frames, pre_head, post_tail, crossfade, yes, backup)
 
     @tg.command("add-transition")
     @sel
@@ -374,6 +390,14 @@ def register(cli, run, item_selector, groups):
     def _(ctx, timeline, track, item, linked, yes):
         """Replace a compound clip with the clips inside it (DecomposeInPlace). Resolve 21.2.1+."""
         run(ctx, titem.decompose, timeline, track, item, linked, yes)
+
+    @ig.command("loudness")
+    @sel
+    @click.option("--standard", default="EBU R128", show_default=True, help="Loudness standard from the timeline's normalize modes.")
+    @click.pass_context
+    def _(ctx, timeline, track, item, standard):
+        """Measure an audio item: integrated LUFS and true peak (AnalyzeAudioLevels)."""
+        run(ctx, titem.loudness, timeline, track, item, standard)
 
     @ig.command("by-id")
     @click.argument("unique_ids", nargs=-1, required=True)
@@ -1086,3 +1110,53 @@ def register(cli, run, item_selector, groups):
     def _(ctx):
         """Re-scan Resolve's LUT folder."""
         run(ctx, library.luts_refresh)
+
+
+def register_compound(cli, run, item_selector):
+    sel = item_selector
+
+    @cli.group("compound")
+    def cg():
+        """Compound clips (Resolve 21.2.2): inner tracks and items, markers, rename, open as timeline."""
+
+    @cg.command("info")
+    @sel
+    @click.pass_context
+    def _(ctx, timeline, track, item):
+        """Name, range and the items of every inner track."""
+        run(ctx, compound.info, timeline, track, item)
+
+    @cg.command("markers")
+    @sel
+    @click.pass_context
+    def _(ctx, timeline, track, item):
+        """Markers inside the compound clip."""
+        run(ctx, compound.markers, timeline, track, item)
+
+    @cg.command("marker-add")
+    @sel
+    @click.option("--frame", type=int, required=True, help="Frame inside the compound, as 'compound markers' reports.")
+    @click.option("--color", default="Blue", show_default=True)
+    @click.option("--name", required=True)
+    @click.option("--note", default="")
+    @click.option("--duration", type=click.IntRange(min=1), default=1, show_default=True)
+    @click.option("--custom-data")
+    @click.pass_context
+    def _(ctx, timeline, track, item, frame, color, name, note, duration, custom_data):
+        """Add a marker inside the compound clip."""
+        run(ctx, compound.marker_add, timeline, track, item, frame, color, name, note, duration, custom_data)
+
+    @cg.command("rename")
+    @sel
+    @click.argument("name")
+    @click.pass_context
+    def _(ctx, timeline, track, item, name):
+        """Rename the compound clip."""
+        run(ctx, compound.rename, timeline, track, item, name)
+
+    @cg.command("open")
+    @sel
+    @click.pass_context
+    def _(ctx, timeline, track, item):
+        """Open the compound as a timeline tab, so tracks, locks and gaps inside it can be edited. Switch back with 'timeline set'."""
+        run(ctx, compound.open_in_timeline, timeline, track, item)

@@ -829,6 +829,7 @@ commands_extra.register(cli, _run, _item_selector, {
     "fusion": fusion_group, "timeline": timeline_group, "media": media_group, "color": color_group,
     "render": render_group, "project": project_group, "stills": stills_group,
 })
+commands_extra.register_compound(cli, _run, _item_selector)
 agent.register(cli, _run, _emit)
 
 

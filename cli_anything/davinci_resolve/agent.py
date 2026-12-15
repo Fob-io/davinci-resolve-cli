@@ -24,6 +24,7 @@ READ_ONLY = {
     "timeline dump", "timeline export", "timeline info", "timeline inout", "timeline items", "timeline list", "timeline playhead",
     "timeline set", "timeline tracks", "timeline versions", "marker list", "status", "launch", "repl", "doctor",
     "schema list", "schema show", "render workstations", "render get-workstation", "timeline by-id", "item by-id",
+    "compound info", "compound markers", "item loudness",
     "api call",  # api call has its own --yes gate for destructive methods
 }
 

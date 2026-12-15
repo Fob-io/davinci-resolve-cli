@@ -14,6 +14,7 @@ V21_1 = (21, 1, 0)
 V21_1_2 = (21, 1, 2)
 V21_2 = (21, 2, 0)
 V21_2_1 = (21, 2, 1)
+V21_2_2 = (21, 2, 2)
 
 # Whole commands: command path (or a group prefix) -> first Resolve version that has the API.
 MIN_VERSIONS = {
@@ -31,6 +32,9 @@ MIN_VERSIONS = {
     "item by-id": V21_2_1,
     "timeline by-id": V21_2_1,
     "media rename-bin": V21_2_1,
+    "timeline remove-silence": V21_1_2,
+    "item loudness": V21_1_2,
+    "compound": V21_2_2,
 }
 
 # Options of commands that otherwise work everywhere: (command path, parameter name) -> version.

@@ -281,3 +281,21 @@ def decompose(resolve, timeline, track, item, linked=False, yes=False):
     if not added:
         raise ResolveError(f"'{name}' disappeared but no new item appeared: check the timeline (undo in Resolve)")
     return {"decomposed": name, "items": added}
+
+
+def loudness(resolve, timeline, track, item, standard="EBU R128"):
+    """Integrated loudness (LUFS) and true peak (dBFS) of an audio item, measured by Resolve."""
+    project = current_project(resolve)
+    tl = find_timeline(project, timeline)
+    clip = find_item(project, timeline, track, item)
+    analyze = versions.method([clip], "AnalyzeAudioLevels", "item loudness", versions.V21_1_2)
+    modes = [m for m in (tl.GetNormalizeAudioModes() or []) if m not in ("Sample Peak Program", "True Peak")]
+    if standard not in modes:
+        raise ResolveError(f"Unknown standard '{standard}'. Valid: {modes}", code="bad_standard")
+    levels = analyze(standard)
+    if not levels or "Integrated" not in levels:
+        raise ResolveError(f"AnalyzeAudioLevels('{standard}') returned nothing for '{clip.GetName()}': is it an audio item?")
+    measured = levels["Integrated"] > -100.0
+    return {"item": clip.GetName(), "standard": standard, "integrated_lufs": levels["Integrated"] if measured else None,
+            "true_peak_dbfs": levels.get("TruePeak") if measured else None,
+            **({} if measured else {"note": "no level measured (silent or empty clip)"})}
