@@ -147,6 +147,79 @@ def ai(resolve, timeline, track, item, action, mode=None):
     return {"item": clip.GetName(), "action": action}
 
 
+def _clips_of(resolve, timeline, track, item):
+    """One item, or (item None) every non-transition item of the track, in order."""
+    project = current_project(resolve)
+    if item is not None:
+        return [find_item(project, timeline, track, item)]
+    kind, _, number = track.partition(":")
+    row = find_timeline(project, timeline).GetItemListInTrack(kind, int(number or 1)) or []
+    clips = [x for x in row if "TransitionType" not in (x.GetProperty() or {})]
+    if not clips:
+        raise ResolveError(f"No items on {track}", code="empty_range")
+    return clips
+
+
+def flatten_multicam(resolve, timeline, track, item=None, grade="retain"):
+    """TimelineItem.FlattenMulticam on one item or all of a track: the multicam item becomes the plain clip of its
+    active angle. grade: retain (keep the angle's grade) or copy (copy the multicam item's grade).
+    A linked audio item stays multicam."""
+    if grade not in ("retain", "copy"):
+        raise ResolveError("--grade must be retain or copy", code="bad_grade")
+    name, fallback = (("FLATTEN_MULTICAM_RETAIN_GRADE_FROM_ANGLE", 1) if grade == "retain"
+                      else ("FLATTEN_MULTICAM_COPY_GRADE", 0))
+    mode = getattr(resolve, name, None)
+    mode = mode if isinstance(mode, int) else fallback
+    clips = _clips_of(resolve, timeline, track, item)
+    run = versions.method(clips[:1], "FlattenMulticam", "timeline flatten-multicam")
+    done, failed = [], []
+    for clip in clips:
+        (done if clip.FlattenMulticam(mode) else failed).append(clip.GetName())
+    if failed and not done:
+        raise ResolveError(f"FlattenMulticam failed on {failed}: not multicam items?", code="flatten_failed")
+    return {"flattened": len(done), "failed": failed, "grade": grade}
+
+
+_REFRAME_BUSY = ("initializ", "analyz")
+
+
+def smart_reframe_batch(resolve, timeline, track, item=None, wait=300, tries=4):
+    """SmartReframe on one item or every item of a track, waiting for each job to finish.
+
+    The call returns at once; asking for the next one while a job runs returns False, and the status can read
+    inactive right after the call, so it waits a moment, polls until no job is initializing or analyzing, and retries."""
+    import time
+    project = current_project(resolve)
+    clips = _clips_of(resolve, timeline, track, item)
+    run = versions.method(clips[:1], "SmartReframe", "timeline smart-reframe")
+    end = time.monotonic() + wait
+
+    def busy():
+        status = str(project.GetSmartReframeStatus() or "").lower()
+        return any(word in status for word in _REFRAME_BUSY)
+
+    def settle():
+        time.sleep(0.4)
+        while busy():
+            if time.monotonic() > end:
+                raise ResolveError(f"Smart Reframe still running after {wait} s: look at Resolve", code="timeout")
+            time.sleep(1)
+
+    done, failed = 0, []
+    for clip in clips:
+        for _ in range(tries):
+            if clip.SmartReframe():
+                settle()
+                done += 1
+                break
+            settle()
+        else:
+            failed.append(clip.GetName())
+    if failed and not done:
+        raise ResolveError(f"SmartReframe failed on {failed}", code="reframe_failed")
+    return {"reframed": done, "failed": failed}
+
+
 # ---- markers (timeline item or media-pool clip) ------------------------------
 def _holder(resolve, timeline, track, item, clip):
     if clip:
@@ -271,16 +344,24 @@ def decompose(resolve, timeline, track, item, linked=False, yes=False):
     run = versions.method([clip], "DecomposeInPlace", "item decompose")
     name, key = clip.GetName(), clip.GetUniqueId()
     before = set(_tracks_of(tl))
+    partners = [x for x in (clip.GetLinkedItems() or []) if linked and x.GetUniqueId() != key]
     ok = run(True) if linked else run()
     after = _tracks_of(tl)
     if key in after:
         raise ResolveError(f"DecomposeInPlace did nothing: '{name}' is still on the timeline (returned {ok!r}). "
                            "Is it a compound clip?")
+    # a timeline nested as one clip is a video item plus an audio item: the call may only take one of them
+    for partner in partners:
+        if partner.GetUniqueId() in after:
+            partner.DecomposeInPlace()
+            after = _tracks_of(tl)
     added = [{"track": label, "name": x.GetName(), "start": x.GetStart(), "end": x.GetEnd()}
              for uid, (label, row) in after.items() if uid not in before for x in row if x.GetUniqueId() == uid]
     if not added:
         raise ResolveError(f"'{name}' disappeared but no new item appeared: check the timeline (undo in Resolve)")
-    return {"decomposed": name, "items": added}
+    return {"decomposed": name, "items": added,
+            "note": "Effects and grades set on the compound itself are lost, and every track of the inner timeline "
+                    "(B-roll, music) comes in: check the result"}
 
 
 def loudness(resolve, timeline, track, item, standard="EBU R128"):

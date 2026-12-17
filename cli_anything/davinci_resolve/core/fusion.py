@@ -78,7 +78,19 @@ def _input_handle(tool, name):
                 if name in (i.GetAttrs().get("INPS_Name"), i.GetAttrs().get("INPS_ID")))
 
 
+def _seq(v):
+    """A Fusion point/table comes back as {1: x, 2: y} (or {"1": x}); a list or tuple is already a sequence."""
+    if isinstance(v, (list, tuple)):
+        return list(v)
+    if isinstance(v, dict) and v and all(str(k).isdigit() for k in v):
+        return [v[k] for k in sorted(v, key=lambda k: int(k))]
+    return None
+
+
 def _same(a, b):
+    left, right = _seq(a), _seq(b)
+    if left is not None and right is not None:
+        return len(left) == len(right) and all(_same(x, y) for x, y in zip(left, right))
     if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
         return abs(a - b) < 1e-6
     return a == b

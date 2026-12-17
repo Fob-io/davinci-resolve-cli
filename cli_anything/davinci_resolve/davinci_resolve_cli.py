@@ -141,6 +141,13 @@ def project_open(ctx, name):
     _run(ctx, project.open_project, name)
 
 
+@project_group.command("reopen-last")
+@click.pass_context
+def project_reopen_last(ctx):
+    """Open the project last opened with `project open` again (e.g. after a crash left Resolve on Untitled Project)."""
+    _run(ctx, project.reopen_last)
+
+
 @project_group.command("new")
 @click.argument("name")
 @click.pass_context
@@ -300,10 +307,14 @@ def timeline_list(ctx):
 
 @timeline_group.command("new")
 @click.argument("name")
+@click.option("--width", type=click.IntRange(min=1))
+@click.option("--height", type=click.IntRange(min=1))
+@click.option("--fps", type=float, help="Timeline frame rate (own settings, not the project's).")
+@click.option("--mismatch", type=click.Choice(timeline.MISMATCH), help="Input resolution mismatch behaviour (scaleToCrop = Scale full frame with crop).")
 @click.pass_context
-def timeline_new(ctx, name):
-    """Create an empty timeline."""
-    _run(ctx, timeline.create, name)
+def timeline_new(ctx, name, width, height, fps, mismatch):
+    """Create an empty timeline, optionally with its own resolution, fps and mismatch behaviour."""
+    _run(ctx, timeline.create, name, width, height, fps, mismatch)
 
 
 @timeline_group.command("set")
@@ -326,10 +337,11 @@ def timeline_info(ctx):
 @click.option("--track", default=1, show_default=True)
 @click.option("--full", is_flag=True, help="Add source clip, left/right offset, source frames, enabled.")
 @click.option("--text", is_flag=True, help="Add the text of titles (Text+).")
+@click.option("--timeline", "timeline_name", help="Read this timeline without making it current.")
 @click.pass_context
-def timeline_items(ctx, track_type, track, full, text):
+def timeline_items(ctx, track_type, track, full, text, timeline_name):
     """Items on a track, each with a kind: clip, still, compound, fusion_clip, nested_timeline, title, generator, adjustment, transition, subtitle."""
-    _run(ctx, timeline.items, track_type, track, full, text)
+    _run(ctx, timeline.items, track_type, track, full, text, timeline_name)
 
 
 @timeline_group.command("dump")
@@ -594,7 +606,8 @@ def _item_selector(fn):
     for opt in reversed((
         click.option("--timeline", help="Timeline name (default: current)."),
         click.option("--track", default="video:1", show_default=True, help="Track like video:1."),
-        click.option("--item", type=int, required=True, help="1-based item position on the track."),
+        click.option("--item", type=commands_extra.ItemParam(), required=True,
+                     help="1-based item position on the track (transitions count), or @FRAME: the item covering that timeline frame."),
     )):
         fn = opt(fn)
     return fn
