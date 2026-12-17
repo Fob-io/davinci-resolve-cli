@@ -5,7 +5,7 @@ import json
 
 import click
 
-from cli_anything.davinci_resolve.core import color, compound, edit, effects, fusion, library, media, presets, render, timeline, titem
+from cli_anything.davinci_resolve.core import audit, color, compound, edit, effects, fusion, library, media, presets, render, timeline, titem
 from cli_anything.davinci_resolve.core import timeline as timeline_core
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError
 
@@ -26,6 +26,19 @@ def _kv(pairs):
 
 def _yes(fn):
     return click.option("--yes", is_flag=True, help="Confirm the destructive action.")(fn)
+
+
+class ItemParam(click.ParamType):
+    name = "N|@FRAME"
+
+    def convert(self, value, param, ctx):
+        if isinstance(value, int):
+            return value
+        text = str(value).strip()
+        try:
+            return timeline_core.AtFrame(int(text[1:])) if text.startswith("@") else int(text)
+        except ValueError:
+            self.fail(f"'{value}' is not N or @FRAME", param, ctx)
 
 
 def register(cli, run, item_selector, groups):
@@ -216,12 +229,74 @@ def register(cli, run, item_selector, groups):
         """Video or audio transition on an item: crossfade at a cut, fade in/out on a free edge."""
         run(ctx, edit.add_transition, timeline, track, item, edge, duration, name, category, align, with_audio, audio_type)
 
+    @tg.command("add-transitions")
+    @click.option("--timeline", help="Default: current.")
+    @click.option("--track", required=True, metavar="audio:N|video:N")
+    @click.option("--type", "name", help="Transition name (default: 'Cross Dissolve' on video, 'Cross Fade 0 dB' on audio).")
+    @click.option("--category", type=click.Choice(["simple", "fusion", "ofx"]), help="Video transitions only.")
+    @click.option("--duration", type=click.IntRange(min=1), help="Frames (default: 1 second).")
+    @click.option("--align", type=click.Choice(["left", "center", "right"]))
+    @click.pass_context
+    def _(ctx, timeline, track, name, category, duration, align):
+        """The same transition on every cut of a track, e.g. --track audio:1 --type "Cross Fade +3 dB" --duration 2."""
+        run(ctx, edit.add_transitions_at_cuts, timeline, track, duration, name, category, align)
+
+    def _batch_selector(fn):
+        for opt in reversed((
+            click.option("--timeline", help="Default: current."),
+            click.option("--track", default="video:1", show_default=True),
+            click.option("--item", type=ItemParam(), help="One item (N or @FRAME). Default: every item of the track."),
+        )):
+            fn = opt(fn)
+        return fn
+
+    @tg.command("flatten-multicam")
+    @_batch_selector
+    @click.option("--grade", type=click.Choice(["retain", "copy"]), default="retain", show_default=True,
+                  help="retain: keep the angle's grade. copy: copy the multicam item's grade.")
+    @click.pass_context
+    def _(ctx, timeline, track, item, grade):
+        """Multicam item(s) become plain clips of their active angle (linked audio stays multicam). Resolve 21.2+."""
+        run(ctx, titem.flatten_multicam, timeline, track, item, grade)
+
+    @tg.command("smart-reframe")
+    @_batch_selector
+    @click.option("--wait", type=click.IntRange(min=1), default=300, show_default=True, help="Seconds to wait in total.")
+    @click.pass_context
+    def _(ctx, timeline, track, item, wait):
+        """Smart Reframe on one item or all of a track, waiting for each job (Studio)."""
+        run(ctx, titem.smart_reframe_batch, timeline, track, item, wait)
+
+    @tg.command("copy-mix")
+    @click.option("--from", "source", required=True, help="Timeline to copy the volumes from.")
+    @click.option("--to", "target", required=True, help="Timeline that receives them.")
+    @click.option("--track", default="audio:1", show_default=True)
+    @click.option("--offset", type=int, default=0, show_default=True, help="Frames added to the source start to find the mate.")
+    @click.pass_context
+    def _(ctx, source, target, track, offset):
+        """Copy clip volumes between two timelines, matching clips by start frame (crossfades: use add-transitions)."""
+        run(ctx, edit.copy_mix, source, target, track, offset)
+
+    @tg.command("audit-cuts")
+    @click.option("--timeline", help="Default: current.")
+    @click.option("--track", default="audio:1", show_default=True)
+    @click.option("--threshold", type=float, default=-45.0, show_default=True, help="dBFS below which it is silence.")
+    @click.option("--min-pause", type=float, default=0.5, show_default=True, help="Seconds of inner silence to report.")
+    @click.pass_context
+    def _(ctx, timeline, track, threshold, min_pause):
+        """Heads, tails and inner pauses of each spoken clip, measured on the source audio (needs ffmpeg). Read-only."""
+        run(ctx, audit.audit, timeline, track, threshold, min_pause)
+
     @tg.command("automix")
     @click.option("--wait", type=click.IntRange(min=1), default=600, show_default=True, help="Seconds to wait for the mix.")
+    @click.option("--track", metavar="audio:N", help="Mix only this audio track (the others are locked during the run).")
     @click.pass_context
-    def _(ctx, wait):
-        """AI Audio Assistant auto mix (Control+M, macOS): takes the keyboard for a few seconds."""
-        run(ctx, edit.automix, wait)
+    def _(ctx, wait, track):
+        """AI Audio Assistant auto mix (Control+M, macOS): takes the keyboard for a few seconds.
+
+        Sets every clip volume and adds Cross Fade +3 dB (2 frames) between clips of a track. Run it right
+        after the cut, before SFX and music. Exits 1 (no_change) if no volume changed."""
+        run(ctx, edit.automix, wait, track)
 
     @tg.command("frames")
     @click.argument("path", type=click.Path())
@@ -259,10 +334,11 @@ def register(cli, run, item_selector, groups):
     @tg.command("duplicate")
     @click.argument("new_name")
     @click.option("--timeline", "source", help="Timeline to copy (default: current).")
+    @click.option("--tracks", help="Keep only these tracks, e.g. V1,A1 (the others are deleted from the copy).")
     @click.pass_context
-    def _(ctx, new_name, source):
-        """Duplicate a timeline under NEW_NAME."""
-        run(ctx, timeline.duplicate, new_name, source)
+    def _(ctx, new_name, source, tracks):
+        """Duplicate a timeline under NEW_NAME, optionally keeping only some tracks."""
+        run(ctx, timeline.duplicate, new_name, source, tracks)
 
     @tg.command("rename")
     @click.argument("new_name")

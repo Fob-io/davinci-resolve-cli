@@ -1124,12 +1124,95 @@ class TestAddTransition:
         assert calls[0][1] == {"type": "Cross Fade 0 dB", "category": "audio", "position": "end", "duration": 10,
                                "alignment": "left"}
 
+    def test_item_by_frame(self, monkeypatch):
+        _, resolve, calls = self.timeline()
+        code, data = invoke(monkeypatch, resolve, "timeline", "add-transition", "--item", "@150", "--edge", "end")
+        assert code == 0 and [c[0] for c in calls] == ["v2"], data
+        code, data = invoke(monkeypatch, resolve, "timeline", "add-transition", "--item", "@900")
+        assert code == 1 and data["error_code"] == "no_item"
+
     def test_failure_removes_what_was_added(self, monkeypatch):
         tl, resolve, _ = self.timeline(fail={("au", "end")})
         deleted = []
         tl._methods["DeleteClips"] = lambda items, ripple: deleted.append((len(items), ripple)) or True
         code, data = invoke(monkeypatch, resolve, "timeline", "add-transition", "--item", "1", "--with-audio")
         assert code == 1 and data["error_code"] == "transition_failed" and deleted == [(1, False)]
+
+
+class TestAddTransitionsAtCuts:
+    def test_every_cut_last_first_and_gaps_skipped(self, monkeypatch):
+        calls = []
+
+        def clip(uid, start, end):
+            def add(options):
+                calls.append((uid, options["position"], options["alignment"], options["type"]))
+                return Clip("t", start, start + 2, ("audio", 1), options["type"])
+            return Clip(uid, start, end, ("audio", 1), AddTransition=add)
+
+        tl = EditTimeline([clip("a", 0, 100), clip("b", 100, 200), clip("c", 200, 300), clip("d", 400, 500)])
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "add-transitions", "--track", "audio:1",
+                            "--type", "Cross Fade +3 dB", "--duration", "2")
+        assert code == 0, data
+        assert calls == [("c", "start", "center", "Cross Fade +3 dB"), ("b", "start", "center", "Cross Fade +3 dB")]
+        assert data["cuts"] == 2 and data["added"] == 2
+
+    def test_no_cuts(self, monkeypatch):
+        tl = EditTimeline([Clip("a", 0, 100, ("audio", 1)), Clip("b", 150, 200, ("audio", 1))])
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "add-transitions", "--track", "audio:1")
+        assert code == 1 and data["error_code"] == "empty_range"
+
+
+class TestFlattenAndReframe:
+    def test_flatten_every_item_of_a_track_skipping_transitions(self, monkeypatch):
+        got = []
+        a = Clip("a", 0, 100, FlattenMulticam=lambda mode: got.append(("a", mode)) or True)
+        t = Clip("t", 90, 110, kind="Cross Dissolve")
+        b = Clip("b", 100, 200, FlattenMulticam=lambda mode: got.append(("b", mode)) or True)
+        code, data = invoke(monkeypatch, edit_resolve(EditTimeline([a, t, b])), "timeline", "flatten-multicam",
+                            "--grade", "copy")
+        assert code == 0 and got == [("a", 0), ("b", 0)] and data["flattened"] == 2, data
+
+    def test_smart_reframe_retries_while_a_job_runs(self, monkeypatch):
+        from cli_anything.davinci_resolve.core import titem
+        monkeypatch.setattr("time.sleep", lambda s: None)
+        answers = iter([False, True])
+        status = iter(["Analyzing", "Complete", "Complete"])
+        a = Clip("a", 0, 100, SmartReframe=lambda: next(answers))
+        resolve = edit_resolve(EditTimeline([a]))
+        project = resolve.GetProjectManager().GetCurrentProject()
+        project.GetSmartReframeStatus = lambda: next(status)
+        out = titem.smart_reframe_batch(resolve, None, "video:1")
+        assert out == {"reframed": 1, "failed": []}
+
+
+class TestAuditCuts:
+    def test_head_tail_and_pause_from_real_audio(self, monkeypatch, tmp_path):
+        import shutil, subprocess
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            pytest.skip("ffmpeg missing")
+        wav = tmp_path / "v.wav"  # 0.2 s quiet, 0.5 s tone, 0.7 s quiet, 0.5 s tone, 0.04 s quiet
+        subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "aevalsrc='if(between(t,0.2,0.7)+between(t,1.4,1.9),0.5*sin(2*PI*300*t),0)':s=16000:d=1.94",
+                        str(wav)], check=True)
+        mpi = MagicMock()
+        mpi.GetClipProperty.return_value = str(wav)
+        clip = Clip("c", 0, 48, ("audio", 1), GetSourceStartTime=lambda: 0.0, GetSourceEndTime=lambda: 1.94,
+                    GetMediaPoolItem=lambda: mpi)
+        tl = EditTimeline([clip])
+        monkeypatch.setattr(tl, "_GetSetting", lambda key: "25", raising=False)
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "audit-cuts")
+        assert code == 0, data
+        row = data["clips"][0]
+        assert 0.15 <= row["head_s"] <= 0.25 and row["tail_s"] <= 0.1
+        assert any("tail tight" in f for f in row["flags"]) and row["pauses"][0]["seconds"] >= 0.6
+
+
+class TestFusionPointCompare:
+    def test_point_table_equals_list(self):
+        from cli_anything.davinci_resolve.core import fusion
+        assert fusion._same({1: 0.5, 2: 0.25}, [0.5, 0.25]) and fusion._same({"1": 0.5, "2": 0.25}, (0.5, 0.25))
+        assert not fusion._same({1: 0.5, 2: 0.3}, [0.5, 0.25])
 
 
 class TestFrames:
@@ -1182,14 +1265,14 @@ class TestNativeTitle:
 
 
 class TestAutomix:
-    def run(self, monkeypatch, dialogs):
+    def run(self, monkeypatch, dialogs, args=(), mixes=True, extra=()):
         from cli_anything.davinci_resolve.core import edit
         keys, volume, states = [], [None], iter(dialogs)
         clip = Clip("v", 0, 10, ("audio", 1), GetProperty=lambda *a: volume[0])
 
         def press(key):
             keys.append(key)
-            if key == edit._RETURN_KEY:
+            if key == edit._RETURN_KEY and mixes:
                 volume[0] = -9.8
 
         monkeypatch.setattr(edit.sys, "platform", "darwin")
@@ -1198,19 +1281,63 @@ class TestAutomix:
         monkeypatch.setattr(edit.time, "sleep", lambda s: None)
         clock = iter(range(0, 1000, 6))
         monkeypatch.setattr(edit.time, "monotonic", lambda: next(clock))
-        resolve = edit_resolve(EditTimeline([clip]))
+        timeline = EditTimeline([clip, *extra])
+        resolve = edit_resolve(timeline)
         resolve._methods["GetCurrentPage"] = "edit"
-        code, data = invoke(monkeypatch, resolve, "timeline", "automix")
-        return code, data, keys
+        timeline._methods["SetTrackLock"] = lambda kind, n, on: (timeline.locked.add((kind, n)) if on
+                                                                 else timeline.locked.discard((kind, n))) or True
+        code, data = invoke(monkeypatch, resolve, "timeline", "automix", *args)
+        return code, data, keys, timeline
 
     def test_confirms_the_dialog_and_reports_volumes(self, monkeypatch):
-        code, data, keys = self.run(monkeypatch, [0, 1, 1, 0, 0])
+        code, data, keys, _ = self.run(monkeypatch, [0, 1, 1, 0, 0])
         assert code == 0 and len(keys) == 2, data
         assert data["clips"] == [{"track": "audio:1", "name": "v", "volume": -9.8}]
 
     def test_no_dialog_means_no_return(self, monkeypatch):
-        code, data, keys = self.run(monkeypatch, [0, 0, 0, 0, 0, 0])
+        code, data, keys, _ = self.run(monkeypatch, [0, 0, 0, 0, 0, 0])
         assert code == 1 and data["error_code"] == "keys_failed" and len(keys) == 1
+
+    def test_nothing_changed_is_an_error(self, monkeypatch):
+        code, data, keys, _ = self.run(monkeypatch, [0, 1, 1, 0, 0], mixes=False)
+        assert code == 1 and data["error_code"] == "no_change"
+
+    def test_track_locks_the_others_and_unlocks_them(self, monkeypatch):
+        other = Clip("m", 0, 10, ("audio", 2), GetProperty=lambda *a: 0.0)
+        code, data, keys, tl = self.run(monkeypatch, [0, 1, 1, 0, 0], ["--track", "audio:1"], extra=[other])
+        assert code == 0 and tl.locked == set(), data
+
+    def test_bad_track(self, monkeypatch):
+        code, data, keys, _ = self.run(monkeypatch, [0], ["--track", "audio:9"])
+        assert code == 1 and data["error_code"] == "bad_track" and not keys
+
+
+class TestDuplicateTracks:
+    def _setup(self):
+        resolve, _, proj = fake_resolve()
+        src = proj.GetCurrentTimeline.return_value
+        src.GetName.return_value = "T"
+        counts = {"video": 4, "audio": 4, "subtitle": 0}
+        src.GetTrackCount.side_effect = lambda k: counts[k]
+        copy = MagicMock()
+        copy.GetName.return_value = "T copy"
+        copy.GetTrackCount.side_effect = lambda k: counts[k]
+        copy.DeleteTrack.return_value = True
+        src.DuplicateTimeline.return_value = copy
+        return resolve, copy
+
+    def test_keeps_only_the_listed_tracks_deleting_from_the_top(self):
+        resolve, copy = self._setup()
+        out = timeline.duplicate(resolve, "T copy", None, "V1,A1")
+        calls = [c.args for c in copy.DeleteTrack.call_args_list]
+        assert calls == [("video", 4), ("video", 3), ("video", 2), ("audio", 4), ("audio", 3), ("audio", 2)]
+        assert out["deleted_tracks"][0] == "video:4"
+
+    def test_missing_track_touches_nothing(self):
+        resolve, copy = self._setup()
+        with pytest.raises(ResolveError, match="no track"):
+            timeline.duplicate(resolve, "T copy", None, "V9")
+        copy.DeleteTrack.assert_not_called()
 
 
 class TestSilenceLoudnessCompound:

@@ -205,6 +205,36 @@ def add_transition(resolve, timeline, track, item, edge="end", duration=None, na
                       for done, _, options in made]}
 
 
+def add_transitions_at_cuts(resolve, timeline, track, duration=None, name=None, category=None, align=None):
+    """The same transition on every cut of a track (clips that touch). Done last cut first so the item
+    numbers still to do do not shift; a cut that already has a transition is skipped."""
+    tl = find_timeline(current_project(resolve), timeline)
+    kind, _, number = track.partition(":")
+    if kind not in ("video", "audio") or not number.isdigit():
+        raise ResolveError("--track must be video:N or audio:N")
+    items = tl.GetItemListInTrack(kind, int(number)) or []
+    cuts, previous = [], None  # 1-based index of the clip that starts at each cut
+    for n, x in enumerate(items, 1):
+        if _is_transition(x):
+            continue
+        if previous is not None and previous.GetEnd() == x.GetStart():
+            cuts.append(n)
+        previous = x
+    if not cuts:
+        raise ResolveError(f"No cuts on {track} (no two clips touch)", code="empty_range")
+    added, skipped = [], []
+    for n in reversed(cuts):
+        try:
+            added += add_transition(resolve, timeline, track, n, "start", duration, name, category, align)["added"]
+        except ResolveError as err:
+            if err.code != "transition_exists":
+                raise ResolveError(f"{err} ({len(added)} transitions already added: the cuts after item {n})",
+                                   code=err.code, hint=getattr(err, "hint", None))
+            skipped.append(n)
+    return {"track": track, "cuts": len(cuts), "added": len(added), "skipped_existing": len(skipped),
+            "transitions": sorted(added, key=lambda a: a["start"])}
+
+
 # ---- frame sheets ---------------------------------------------------------------
 
 def frames(resolve, path, at=(), cuts=False, max_dimension=2000, per_sheet=36):
@@ -288,28 +318,49 @@ def _volumes(tl):
             for n in range(1, tl.GetTrackCount("audio") + 1) for x in tl.GetItemListInTrack("audio", n) or []}
 
 
-def automix(resolve, wait=600):
+def automix(resolve, wait=600, track=None):
     """AI Audio Assistant "Auto Mix" on the current timeline (Control+M), with the delivery standard
-    the dialog already shows. It sets the volume of every audio clip, replacing manual ones."""
+    the dialog already shows. It sets the volume of every audio clip, replacing manual ones, and adds
+    Cross Fade +3 dB (2 frames) between clips of the same track. Run it right after the cut, before SFX
+    and music: later it would rewrite their levels too.
+
+    track="audio:N" mixes only that track: the other audio tracks are locked for the run and unlocked after
+    (assumes Auto Mix skips locked tracks: check the result's "clips")."""
     if sys.platform != "darwin":
         raise ResolveError("automix drives the keyboard and works on macOS only", code="unsupported")
     tl = current_timeline(resolve)
+    only = None
+    if track is not None:
+        kind, _, number = track.partition(":")
+        if kind != "audio" or not number.isdigit() or not 1 <= int(number) <= tl.GetTrackCount("audio"):
+            raise ResolveError(f"--track must be audio:N with N between 1 and {tl.GetTrackCount('audio')}", code="bad_track")
+        only = int(number)
     before = _volumes(tl)
+    if only and not any(n == only for n, _, _ in before.values()):
+        raise ResolveError(f"{track} has no clips", code="empty_range")
     if not before:
         raise ResolveError("The current timeline has no audio clips", code="empty_range")
     if _dialogs():
         raise ResolveError("A dialog is already open in Resolve: close it and retry", code="dialog_open")
     page = resolve.GetCurrentPage()
     resolve.OpenPage("edit")
-    _press(_AUTOMIX_KEY)
-    if not _wait(_dialogs, 10):
-        raise ResolveError("Control+M opened no dialog", code="keys_failed",
-                           hint="Control+M must be bound to AI Audio Assistant in Resolve's keyboard shortcuts")
-    _press(_RETURN_KEY)
-    if not _wait(lambda: not _dialogs(), wait):
-        raise ResolveError(f"Still working or waiting for an answer after {wait} s: look at Resolve", code="timeout")
-    # the mix can land well after the dialog is gone
-    _wait(lambda: _volumes(current_timeline(resolve)) != before and not _dialogs(), min(wait, 60))
+    locked = [n for n in range(1, tl.GetTrackCount("audio") + 1)
+              if only and n != only and not tl.GetIsTrackLocked("audio", n)]
+    for n in locked:
+        tl.SetTrackLock("audio", n, True)
+    try:
+        _press(_AUTOMIX_KEY)
+        if not _wait(_dialogs, 10):
+            raise ResolveError("Control+M opened no dialog", code="keys_failed",
+                               hint="Control+M must be bound to AI Audio Assistant in Resolve's keyboard shortcuts")
+        _press(_RETURN_KEY)
+        if not _wait(lambda: not _dialogs(), wait):
+            raise ResolveError(f"Still working or waiting for an answer after {wait} s: look at Resolve", code="timeout")
+        # the mix can land well after the dialog is gone
+        _wait(lambda: _volumes(current_timeline(resolve)) != before and not _dialogs(), min(wait, 60))
+    finally:
+        for n in locked:
+            tl.SetTrackLock("audio", n, False)
     after = _volumes(current_timeline(resolve))
     if page:
         resolve.OpenPage(page)
@@ -317,8 +368,46 @@ def automix(resolve, wait=600):
                for key, (n, name, v) in after.items() if key not in before or before[key][2] != v]
     result = {"timeline": current_timeline(resolve).GetName(), "changed": len(changed), "clips": changed}
     if not changed:
-        result["warning"] = "No clip volume changed: check the timeline"
+        raise ResolveError("No clip volume changed: Auto Mix did nothing (Resolve not focused, or nothing to mix). "
+                           "Nothing was touched. Try --track audio:1, or a timeline duplicate with fewer tracks",
+                           code="no_change")
     return result
+
+
+def copy_mix(resolve, source, target, track="audio:1", offset=0):
+    """Copy AudioVolume of every clip of `track` in timeline `source` to the clip of `target` that starts on the same
+    frame (+ offset, timeline-relative). Transitions are not copied: use add-transitions on the target."""
+    project = current_project(resolve)
+    a, b = find_timeline(project, source), find_timeline(project, target)
+    kind, _, number = track.partition(":")
+    if kind != "audio" or not number.isdigit():
+        raise ResolveError("--track must be audio:N", code="bad_track")
+
+    def clips(tl):
+        base = tl.GetStartFrame()
+        row = tl.GetItemListInTrack("audio", int(number)) or []
+        return {x.GetStart() - base: x for x in row if not _is_transition(x)}
+
+    src, dst = clips(a), clips(b)
+    copied, missing, unchanged = [], [], 0
+    for start, clip in sorted(src.items()):
+        mate = dst.get(start + offset)
+        if mate is None:
+            missing.append(start)
+            continue
+        volume = clip.GetProperty("AudioVolume")
+        if volume is None or mate.GetProperty("AudioVolume") == volume:
+            unchanged += 1
+            continue
+        if not mate.SetProperty("AudioVolume", volume):
+            raise ResolveError(f"SetProperty AudioVolume failed on '{mate.GetName()}' at frame {start + offset}")
+        copied.append({"start": start + offset, "volume": volume})
+    unmatched_target = sorted(set(dst) - {s + offset for s in src})
+    if not copied and not unchanged:
+        raise ResolveError("No clip of the target starts on the same frame as one of the source", code="no_match",
+                           hint="Different cuts? Try --offset")
+    return {"copied": len(copied), "unchanged": unchanged, "source_without_match": missing,
+            "target_without_match": unmatched_target, "volumes": copied}
 
 
 # ---- remove silence --------------------------------------------------------------

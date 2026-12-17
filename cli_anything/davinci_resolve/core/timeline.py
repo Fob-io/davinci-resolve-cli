@@ -33,12 +33,24 @@ def find_timeline(project, name=None):
     raise ResolveError(f"Timeline '{name}' not found")
 
 
+class AtFrame(int):
+    """--item @FRAME: the item on the track that covers this timeline-relative frame (transitions never match),
+    so the number does not depend on how many transitions the track holds."""
+
+
 def find_item(project, timeline_name, track, index):
-    """TimelineItem at 1-based position `index` on `track` ('video:1')."""
-    if not track or not index:
-        raise ResolveError("TimelineItem needs --track video:1 and --item N (1-based)")
+    """TimelineItem at 1-based position `index` on `track` ('video:1'), or covering frame `index` if an AtFrame."""
+    if not track or index is None or (not index and not isinstance(index, AtFrame)):
+        raise ResolveError("TimelineItem needs --track video:1 and --item N (1-based) or --item @FRAME")
     track_type, _, track_no = track.partition(":")
-    items = find_timeline(project, timeline_name).GetItemListInTrack(track_type, int(track_no or 1)) or []
+    tl = find_timeline(project, timeline_name)
+    items = tl.GetItemListInTrack(track_type, int(track_no or 1)) or []
+    if isinstance(index, AtFrame):
+        frame = tl.GetStartFrame() + int(index)
+        hits = [x for x in items if x.GetStart() <= frame < x.GetEnd() and "TransitionType" not in (x.GetProperty() or {})]
+        if not hits:
+            raise ResolveError(f"No item on {track} covers frame {int(index)}", code="no_item")
+        return hits[0]
     if not 1 <= index <= len(items):
         raise ResolveError(f"Track {track} has {len(items)} items, no item {index}")
     return items[index - 1]
@@ -56,13 +68,34 @@ def list_timelines(resolve):
     return rows
 
 
-def create(resolve, name):
+MISMATCH = ("none", "scaleToFit", "scaleToCrop", "stretch")
+
+
+def create(resolve, name, width=None, height=None, fps=None, mismatch=None):
+    """Empty timeline. With width/height/fps/mismatch it gets its own settings (useCustomSettings) instead of the project's."""
     if name in [t.GetName() for t in _all(resolve)]:
         raise ResolveError(f"Timeline '{name}' already exists")
+    if (width is None) != (height is None):
+        raise ResolveError("Pass --width and --height together", code="bad_size")
+    if mismatch is not None and mismatch not in MISMATCH:
+        raise ResolveError(f"--mismatch must be one of {list(MISMATCH)}", code="bad_mismatch")
     pool = current_project(resolve).GetMediaPool()
-    if pool.CreateEmptyTimeline(name) is None:
+    tl = pool.CreateEmptyTimeline(name)
+    if tl is None:
         raise ResolveError(f"CreateEmptyTimeline('{name}') failed")
-    return {"timeline": name}
+    settings = {}
+    if width is not None:
+        settings.update(timelineResolutionWidth=str(width), timelineResolutionHeight=str(height))
+    if fps is not None:
+        settings["timelineFrameRate"] = str(fps)
+    if mismatch is not None:
+        settings["timelineInputResMismatchBehavior"] = mismatch
+    if settings:
+        failed = [k for k, v in {"useCustomSettings": "1", **settings}.items() if not tl.SetSetting(k, v)]
+        if failed:
+            raise ResolveError(f"Timeline '{name}' was created but these settings were refused: {failed}",
+                               code="settings_failed", hint="An fps cannot change once a timeline has clips; delete and retry")
+    return {"timeline": name, **({"settings": settings} if settings else {})}
 
 
 def set_current(resolve, name):
@@ -210,8 +243,8 @@ def _track_rows(tl, track_type, track, full, text):
     return [_item_row(i, full, track_type, listed, text) for i in listed]
 
 
-def items(resolve, track_type="video", track=1, full=False, text=False):
-    tl = current_timeline(resolve)
+def items(resolve, track_type="video", track=1, full=False, text=False, timeline_name=None):
+    tl = find_timeline(current_project(resolve), timeline_name) if timeline_name else current_timeline(resolve)
     if not 1 <= track <= tl.GetTrackCount(track_type):
         raise ResolveError(f"No {track_type} track {track}")
     return _track_rows(tl, track_type, track, full, text)
@@ -472,8 +505,12 @@ def append_clip(resolve, clip_name, track=None, start=None, end=None, frames=Non
     current = project.GetCurrentTimeline()
     pool = project.GetMediaPool()
     clips = [c for c in walk_clips(pool.GetRootFolder()) if c.GetName() == clip_name]
-    if not clips:
-        raise ResolveError(f"Clip '{clip_name}' not found in the media pool")
+    if not clips:  # a timeline name nests that timeline as one clip (video + audio items)
+        source = next((t for t in _all(resolve) if t.GetName() == clip_name), None)
+        item = source.GetMediaPoolItem() if source is not None else None
+        if item is None:
+            raise ResolveError(f"Clip '{clip_name}' not found in the media pool, and no timeline has that name")
+        clips = [item]
     clip = clips[0]
     if current is None or tl.GetName() != current.GetName():  # AppendToTimeline returns None on a timeline that is not current
         project.SetCurrentTimeline(tl)
@@ -584,13 +621,43 @@ def versions(resolve, base=None):
     return {"base": root, "versions": _version_names(resolve, root)}
 
 
-def duplicate(resolve, new_name, source=None):
+def _keep(tracks):
+    """"V1,A1" -> {("video", 1), ("audio", 1)}."""
+    kinds = {"V": "video", "A": "audio", "S": "subtitle"}
+    keep = set()
+    for part in tracks.split(","):
+        part = part.strip().upper()
+        if part[:1] not in kinds or not part[1:].isdigit() or int(part[1:]) < 1:
+            raise ResolveError(f"Bad track '{part}': use V1, A1, S1...", code="bad_track")
+        keep.add((kinds[part[0]], int(part[1:])))
+    return keep
+
+
+def duplicate(resolve, new_name, source=None, tracks=None):
+    """DuplicateTimeline; with `tracks` the copy keeps only those, the rest deleted from the top down so
+    the numbering of the tracks still to delete does not shift."""
     project = current_project(resolve)
     src = find_timeline(project, source)
+    keep = _keep(tracks) if tracks else None
+    if keep:
+        missing = [f"{k}:{n}" for k, n in sorted(keep) if n > src.GetTrackCount(k)]
+        if missing:
+            raise ResolveError(f"The timeline has no track {', '.join(missing)}", code="bad_track")
     copy = src.DuplicateTimeline(new_name)
     if copy is None:
         raise ResolveError(f"DuplicateTimeline('{new_name}') failed (name already used?)")
-    return {"source": src.GetName(), "timeline": copy.GetName()}
+    result = {"source": src.GetName(), "timeline": copy.GetName()}
+    if keep:
+        deleted = []
+        for kind in ("video", "audio", "subtitle"):
+            for n in range(copy.GetTrackCount(kind), 0, -1):
+                if (kind, n) not in keep:
+                    if not copy.DeleteTrack(kind, n):
+                        raise ResolveError(f"DeleteTrack({kind}, {n}) failed on the copy '{new_name}': delete it and retry",
+                                           code="delete_track_failed")
+                    deleted.append(f"{kind}:{n}")
+        result["deleted_tracks"] = deleted
+    return result
 
 
 def snapshot(resolve, source=None):

@@ -1,4 +1,7 @@
 """Project operations. Resolve holds the state; every call acts on the live app."""
+import json
+import os
+
 from cli_anything.davinci_resolve.utils.resolve_backend import (
     ResolveError, current_project, project_manager,
 )
@@ -51,6 +54,27 @@ def info(resolve):
     }
 
 
+_LAST = os.path.join("~", ".cli-anything-davinci-resolve", "last-project.json")
+
+
+def _remember(path):
+    target = os.path.expanduser(_LAST)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w") as f:
+        json.dump({"path": path}, f)
+
+
+def reopen_last(resolve):
+    """Open again the project last opened with `project open` (path from the root): after a crash Resolve restarts
+    on 'Untitled Project'. The project must have been opened through this CLI once."""
+    try:
+        with open(os.path.expanduser(_LAST)) as f:
+            path = json.load(f)["path"]
+    except (OSError, ValueError, KeyError):
+        raise ResolveError("No project remembered: open one with `project open` first", code="no_last_project")
+    return open_project(resolve, path)
+
+
 _LOAD_ATTEMPTS = 4
 _LOAD_WAIT = 3  # seconds; Resolve needs a moment to finish closing the previous project
 
@@ -72,6 +96,7 @@ def open_project(resolve, name):
     import time
 
     pm = project_manager(resolve)
+    remembered = name
     folder, _, name = name.rpartition("/")
     if folder:
         _enter_folder(pm, folder)
@@ -83,6 +108,7 @@ def open_project(resolve, name):
         pm.SaveProject()  # avoid the unsaved-changes dialog no script can dismiss (also for projects in other folders)
     for attempt in range(_LOAD_ATTEMPTS):
         if pm.LoadProject(name) is not None:
+            _remember(remembered)
             return {"project": name, "folder": pm.GetCurrentFolder(), "attempts": attempt + 1}
         time.sleep(_LOAD_WAIT)
     raise ResolveError(f"LoadProject('{name}') failed {_LOAD_ATTEMPTS} times", code="load_failed",
