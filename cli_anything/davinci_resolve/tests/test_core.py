@@ -1131,6 +1131,22 @@ class TestAddTransition:
         code, data = invoke(monkeypatch, resolve, "timeline", "add-transition", "--item", "@900")
         assert code == 1 and data["error_code"] == "no_item"
 
+    def test_center_falls_back_to_one_side_and_existing_is_skipped(self, monkeypatch):
+        calls = []
+
+        def add(options):
+            calls.append(options["alignment"])
+            return None if options["alignment"] == "center" else Clip("t", 95, 105, ("video", 1), options["type"])
+
+        tl = EditTimeline([Clip("v1", 0, 100), Clip("v2", 100, 200, AddTransition=add)])
+        resolve = edit_resolve(tl)
+        code, data = invoke(monkeypatch, resolve, "timeline", "add-transition", "--item", "2", "--edge", "start")
+        assert code == 0 and calls == ["center", "left"], data
+        assert data["added"][0]["alignment"] == "left"
+        tl.clips.append(Clip("t", 95, 105, ("video", 1), "Cross Dissolve"))
+        code, data = invoke(monkeypatch, resolve, "timeline", "add-transition", "--item", "3", "--edge", "start")
+        assert code == 0 and data["added"] == [] and data["skipped_existing"], data
+
     def test_failure_removes_what_was_added(self, monkeypatch):
         tl, resolve, _ = self.timeline(fail={("au", "end")})
         deleted = []
@@ -1221,10 +1237,14 @@ class TestUndoRedo:
         sent, queue = [], iter(entries)
         monkeypatch.setattr(keys.sys, "platform", "darwin")
         monkeypatch.setattr(keys, "dialogs", lambda: 0)
+        monkeypatch.setattr(keys, "bring_to_front", lambda: None)
         monkeypatch.setattr(keys, "press", sent.append)
         monkeypatch.setattr(keys.time, "sleep", lambda s: None)
         monkeypatch.setattr(keys, "edit_menu_entry", lambda prefix: next(queue))
-        code, data = invoke(monkeypatch, edit_resolve(EditTimeline([Clip("a", 0, 10)])), "keys", *args)
+        monkeypatch.setattr(keys, "history", lambda: None)
+        resolve = edit_resolve(EditTimeline([Clip("a", 0, 10)]))
+        resolve._methods["GetCurrentPage"] = "edit"
+        code, data = invoke(monkeypatch, resolve, "keys", *args)
         return code, data, sent
 
     def test_undo_steps_reports_entries_and_state(self, monkeypatch):
@@ -1247,6 +1267,131 @@ class TestUndoRedo:
     def test_stops_when_the_stack_runs_out(self, monkeypatch):
         code, data, sent = self.run(monkeypatch, [("Undo A", True), ("Undo A", True), ("Undo", False)], "undo", "--steps", "5")
         assert code == 0 and data["steps_done"] == 1 and len(sent) == 1
+
+
+class TestRelinkBin:
+    def test_only_the_bin_and_verified(self, tmp_path):
+        from cli_anything.davinci_resolve.core import media
+        resolve, _, proj = fake_resolve()
+        pool = proj.GetMediaPool.return_value
+        paths = {}
+
+        def clip(name):
+            c = MagicMock()
+            c.GetName.return_value = name
+            c.GetClipProperty.side_effect = lambda k: paths.get(name)
+            return c
+
+        inside, outside = [clip("a"), clip("b")], [clip("z")]
+        sub = MagicMock()
+        sub.GetName.return_value = "Day1"
+        sub.GetClipList.return_value, sub.GetSubFolderList.return_value = inside, []
+        root = pool.GetRootFolder.return_value
+        root.GetSubFolderList.return_value, root.GetClipList.return_value = [sub], outside
+
+        def relink(clips, folder):
+            for c in clips:
+                paths[c.GetName()] = f"{folder}/{c.GetName()}.mov"
+            return True
+
+        pool.RelinkClips.side_effect = relink
+        out = media.relink(resolve, "Day1", str(tmp_path))
+        assert out["relinked"] == 2 and out["not_under_folder"] == []
+        assert pool.RelinkClips.call_args.args[0] == inside
+        outside[0].GetClipProperty.assert_not_called()
+
+
+class TestDecomposeMoveMap:
+    def test_new_items_go_to_the_mapped_track(self, monkeypatch):
+        clips = []
+
+        def decompose(*a):
+            clips.remove(comp)
+            clips.extend([Clip("hl", 10, 40, ("video", 3), GetProperty=lambda *x: {}), Clip("sfx", 10, 20, ("audio", 2))])
+            return True
+
+        comp = Clip("c", 0, 100, ("video", 1), DecomposeInPlace=decompose)
+        clips.extend([comp, Clip("far", 900, 950, ("video", 4)), Clip("m", 500, 600, ("audio", 3))])
+        tl = EditTimeline(clips)
+        tl.clips = clips
+
+        def move(items, options, ripple):
+            for item in items:
+                length = item.pos[1] - item.pos[0]
+                item.track = (item.track[0], options["trackIndex"])
+                item._methods["GetTrackTypeAndIndex"] = lambda t=item.track: list(t)
+            return True
+
+        tl._methods["MoveItems"] = move
+        code, data = invoke(monkeypatch, edit_resolve(tl), "item", "decompose", "--item", "1", "--yes",
+                            "--move-map", "video:3=video:4", "--move-map", "audio:2=audio:3")
+        assert code == 0, data
+        assert {m["name"]: m["to"] for m in data["moved"]} == {"hl": "video:4", "sfx": "audio:3"}
+        assert {c.GetUniqueId(): c.track for c in clips}["hl"] == ("video", 4)
+
+
+class TestHistoryNames:
+    def test_undo_takes_the_checked_entry_redo_the_one_above(self, monkeypatch):
+        from cli_anything.davinci_resolve.core import keys
+        rows = [("Change 'Zoom X' value", False), ("Enable 1 item", True), ("Smart Reframe", False)]
+        monkeypatch.setattr(keys, "history", lambda: rows)
+        assert keys.next_action_name("undo") == "Enable 1 item"
+        assert keys.next_action_name("redo") == "Change 'Zoom X' value"
+        monkeypatch.setattr(keys, "history", lambda: [("A", True), ("B", False)])
+        assert keys.next_action_name("redo") is None
+
+    def test_parse_with_commas_in_names(self, monkeypatch):
+        from cli_anything.davinci_resolve.core import keys
+        monkeypatch.setattr(keys, "osascript", lambda *l: "✓|Trim a, b\n|Open History Window\n|Smart Reframe")
+        assert keys.history() == [("Trim a, b", True), ("Smart Reframe", False)]
+
+
+class TestHistoryDecides:
+    def test_history_beats_a_disabled_menu_entry(self, monkeypatch):
+        from cli_anything.davinci_resolve.core import keys
+        monkeypatch.setattr(keys, "history", lambda: [("Add Transition", True), ("Move by 30", False), ("Original", False)])
+        monkeypatch.setattr(keys, "edit_menu_entry", lambda p: ("Undo", False))
+        assert keys._possible("undo", "Undo") == (True, "Add Transition")
+        assert keys._possible("redo", "Redo") == (False, None)
+        monkeypatch.setattr(keys, "history", lambda: [("Add Transition", False), ("Original", True)])
+        assert keys._possible("undo", "Undo") == (False, "Original")
+        assert keys._possible("redo", "Redo") == (True, "Add Transition")
+
+
+class TestInsertGap:
+    def timeline(self):
+        clips = [Clip("a", 0, 100), Clip("b", 100, 200), Clip("c", 200, 300),
+                 Clip("m", 0, 300, ("audio", 3)), Clip("x", 100, 150, ("audio", 1)), Clip("y", 150, 200, ("audio", 1)),
+                 Clip("fade", 140, 160, ("audio", 1), kind="Cross Fade +3 dB")]
+        markers = {50: {"color": "Red", "name": "early"}, 250: {"color": "Blue", "name": "late"}}
+        tl = EditTimeline(clips, markers=())
+        tl.markers = markers
+
+        def move(items, options, ripple):
+            for item in items:
+                length = item.pos[1] - item.pos[0]
+                item.pos[:] = [options["startFrame"], options["startFrame"] + length]
+            return True
+
+        tl._methods.update(MoveItems=move, GetMarkers=lambda: dict(tl.markers),
+                           DeleteMarkerAtFrame=lambda f: tl.markers.pop(f) is not None,
+                           AddMarker=lambda f, c, n, note, d, cd: tl.markers.update({f: {"color": c, "name": n}}) or True)
+        return tl, clips
+
+    def test_moves_from_the_last_and_skips_transitions_and_excluded(self, monkeypatch):
+        tl, clips = self.timeline()
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "insert-gap", "--at", "100", "--frames", "30",
+                            "--exclude", "audio:3", "--yes")
+        assert code == 0, data
+        starts = {c.GetUniqueId(): c.GetStart() for c in clips}
+        assert starts == {"a": 0, "b": 130, "c": 230, "m": 0, "x": 130, "y": 180, "fade": 140}
+        assert data["moved"] == 4 and sorted(tl.markers) == [50, 280]
+
+    def test_item_crossing_the_point_is_refused(self, monkeypatch):
+        tl, clips = self.timeline()
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "insert-gap", "--at", "120", "--frames", "10", "--yes")
+        assert code == 1 and data["error_code"] == "item_crosses"
+        assert clips[1].GetStart() == 100
 
 
 class TestFrames:

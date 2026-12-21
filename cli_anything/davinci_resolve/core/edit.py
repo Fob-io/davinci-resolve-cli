@@ -173,14 +173,14 @@ def add_transition(resolve, timeline, track, item, edge="end", duration=None, na
     frames = duration or round(float(tl.GetSetting("timelineFrameRate")))
     rows = _rows(tl)
 
-    plan = []  # (clip, kind, options)
+    plan, skipped = [], []  # plan: (clip, kind, options)
     for clip, clip_kind in targets:
         row = [x for x in rows[tuple(clip.GetTrackTypeAndIndex())] if x.GetUniqueId() != clip.GetUniqueId()]
         for side in ("start", "end") if edge == "both" else (edge,):
             point = clip.GetStart() if side == "start" else clip.GetEnd()
             if any(_is_transition(x) and x.GetStart() <= point <= x.GetEnd() for x in row):
-                raise ResolveError(f"There is already a transition at the {side} of '{clip.GetName()}'",
-                                   code="transition_exists", hint="Remove it first (timeline delete-clips)")
+                skipped.append(f"{clip.GetName()} {side}")  # already done: not an error
+                continue
             neighbour = any(not _is_transition(x) and point == (x.GetEnd() if side == "start" else x.GetStart()) for x in row)
             if clip_kind == "video":
                 wanted = {"type": name or _VIDEO_TRANSITION, "category": category or "simple"}
@@ -193,6 +193,13 @@ def add_transition(resolve, timeline, track, item, edge="end", duration=None, na
     made = []
     for clip, clip_kind, options in plan:
         done = clip.AddTransition(options)
+        if done is None and not align and options["alignment"] == "center":
+            # a centred transition needs unused media on both sides of the cut: fall back to one side
+            for side in ("left", "right"):
+                options = {**options, "alignment": side}
+                done = clip.AddTransition(options)
+                if done is not None:
+                    break
         if done is None:
             if made:
                 tl.DeleteClips([x for x, _, _ in made], False)
@@ -201,9 +208,12 @@ def add_transition(resolve, timeline, track, item, edge="end", duration=None, na
                 f"({options['alignment']}, {frames} frames). Nothing was added", code="transition_failed",
                 hint="Unknown type name, or not enough unused media past the cut (try --align left/right or a shorter --duration)")
         made.append((done, clip_kind, options))
-    return {"added": [{"track": "{}:{}".format(*done.GetTrackTypeAndIndex()), "name": done.GetName(),
-                       "start": done.GetStart(), "end": done.GetEnd(), "alignment": options["alignment"]}
-                      for done, _, options in made]}
+    result = {"added": [{"track": "{}:{}".format(*done.GetTrackTypeAndIndex()), "name": done.GetName(),
+                         "start": done.GetStart(), "end": done.GetEnd(), "alignment": options["alignment"]}
+                        for done, _, options in made]}
+    if skipped:
+        result["skipped_existing"] = skipped
+    return result
 
 
 def add_transitions_at_cuts(resolve, timeline, track, duration=None, name=None, category=None, align=None):
@@ -223,16 +233,16 @@ def add_transitions_at_cuts(resolve, timeline, track, duration=None, name=None, 
         previous = x
     if not cuts:
         raise ResolveError(f"No cuts on {track} (no two clips touch)", code="empty_range")
-    added, skipped = [], []
+    added, skipped = [], 0
     for n in reversed(cuts):
         try:
-            added += add_transition(resolve, timeline, track, n, "start", duration, name, category, align)["added"]
+            one = add_transition(resolve, timeline, track, n, "start", duration, name, category, align)
         except ResolveError as err:
-            if err.code != "transition_exists":
-                raise ResolveError(f"{err} ({len(added)} transitions already added: the cuts after item {n})",
-                                   code=err.code, hint=getattr(err, "hint", None))
-            skipped.append(n)
-    return {"track": track, "cuts": len(cuts), "added": len(added), "skipped_existing": len(skipped),
+            raise ResolveError(f"{err} ({len(added)} transitions already added: the cuts after item {n})",
+                               code=err.code, hint=err.hint)
+        added += one["added"]
+        skipped += len(one.get("skipped_existing", []))
+    return {"track": track, "cuts": len(cuts), "added": len(added), "skipped_existing": skipped,
             "transitions": sorted(added, key=lambda a: a["start"])}
 
 

@@ -201,6 +201,16 @@ def media_clips(ctx, bin_path):
     _run(ctx, media.list_clips, bin_path)
 
 
+@media_group.command("relink")
+@click.option("--bin", "bin_path", required=True, help="Bin path like 'Footage/Day1' ('/' = the root bin's own clips).")
+@click.option("--to", "folder", required=True, type=click.Path(), help="Folder where the files are now.")
+@click.option("--recursive", is_flag=True, help="Also the sub-bins.")
+@click.pass_context
+def media_relink(ctx, bin_path, folder, recursive):
+    """Relink the clips of one bin to files in another folder (only that bin is read: the whole pool is never scanned)."""
+    _run(ctx, media.relink, "" if bin_path == "/" else bin_path, folder, recursive)
+
+
 @media_group.command("new-bin")
 @click.argument("name")
 @click.option("--parent", default="", help="Parent bin path (default: root).")

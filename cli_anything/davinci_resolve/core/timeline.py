@@ -464,6 +464,71 @@ def move_items(resolve, track, items, to, to_track=None, timeline_name=None):
     return {"moved": len(group), "offset": delta, "track": f"{kind}:{to_track or index}"}
 
 
+def insert_gap(resolve, at, frames, exclude=(), timeline_name=None, yes=False):
+    """Open `frames` of empty space at timeline-relative frame `at`: every item starting at or after it moves right,
+    last first, one MoveItems each, the item count checked after every move. Markers at or after `at` follow.
+    Tracks in `exclude` (e.g. a music track "audio:3") stay put. Transitions move with their clips (they are not moved
+    on their own) and their count is checked at the end. Nothing may cross `at`: cut there first."""
+    if not yes:
+        raise ResolveError("insert-gap moves most of the timeline. Re-run with --yes to confirm")
+    if frames < 1 or at < 0:
+        raise ResolveError("--at must be >= 0 and --frames >= 1", code="bad_range")
+    project = current_project(resolve)
+    tl = find_timeline(project, timeline_name)
+    move = gate.method([tl], "MoveItems", "timeline insert-gap")
+    skip = set()
+    for label in exclude:
+        kind, _, number = label.partition(":")
+        if kind not in ("video", "audio", "subtitle") or not number.isdigit():
+            raise ResolveError(f"--exclude takes video:N / audio:N, got '{label}'", code="bad_track")
+        skip.add((kind, int(number)))
+    base = tl.GetStartFrame()
+    point = base + at
+    rows = {where: row for where, row in _rows(tl).items() if where not in skip}
+    locked = [f"{t}:{n}" for (t, n) in rows if tl.GetIsTrackLocked(t, n)]
+    if locked:
+        raise ResolveError(f"Locked tracks cannot move: {locked}", code="track_locked")
+    crossing = [f"{t}:{n} '{x.GetName()}'" for (t, n), row in rows.items() for x in row
+                if x.GetStart() < point < x.GetEnd() and "TransitionType" not in (x.GetProperty() or {})]
+    if crossing:
+        raise ResolveError(f"These items cross frame {at}: {crossing}. Cut there first", code="item_crosses")
+
+    def is_transition(x):
+        return "TransitionType" in (x.GetProperty() or {})
+
+    todo = sorted(((x.GetStart(), where, x) for where, row in rows.items() for x in row
+                   if x.GetStart() >= point and not is_transition(x)), key=lambda t: -t[0])
+    markers = tl.GetMarkers() or {}
+    total = sum(len(r) for r in _rows(tl).values())
+    transitions = sum(is_transition(x) for r in _rows(tl).values() for x in r)
+    uids = {x.GetUniqueId(): start for start, _, x in todo}
+    moved = 0
+    for start, where, item in todo:
+        goal = start + frames
+        current = item.GetStart()
+        if current == goal:  # a linked partner that followed an earlier move
+            moved += 1
+            continue
+        if current != start or not move([item], {"startFrame": goal}, False):
+            raise ResolveError(f"Move stopped after {moved} of {len(todo)} items at {where[0]}:{where[1]} frame {start - base:g}: "
+                               "check with 'timeline dump' before anything else", code="move_failed")
+        after = _rows(tl)
+        if sum(len(r) for r in after.values()) != total or item.GetStart() != goal:
+            raise ResolveError(f"After moving {where[0]}:{where[1]} frame {start - base:g} the timeline has "
+                               f"{sum(len(r) for r in after.values())} items, expected {total}", code="count_changed")
+        moved += 1
+    final = _rows(tl)
+    now_transitions = sum(is_transition(x) for r in final.values() for x in r)
+    result = {"moved": moved, "gap": {"at": at, "frames": frames}, "excluded": sorted(f"{t}:{n}" for t, n in skip)}
+    if now_transitions != transitions:
+        result["warning"] = f"Transitions: {transitions} before, {now_transitions} now: check the audio crossfades"
+    shifted = {(f + frames if f >= at else f): m for f, m in markers.items()}
+    if shifted != markers:
+        _restore_markers(tl, shifted)
+        result["markers_moved"] = sum(f >= at for f in markers)
+    return result
+
+
 def delete_marker(resolve, frame=None, name=None):
     """Delete the marker at `frame`, or every marker called `name` (other markers stay)."""
     if (frame is None) == (name is None):

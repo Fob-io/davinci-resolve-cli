@@ -19,6 +19,25 @@ def find_bin(folder, path):
     return folder
 
 
+def relink(resolve, bin_path, folder, recursive=False):
+    """MediaPool.RelinkClips for the clips of ONE bin (never the whole pool: reading every clip's properties has made
+    Resolve quit). `folder` is where the files now are; each clip is verified afterwards by its "File Path"."""
+    if not os.path.isdir(folder):
+        raise ResolveError(f"'{folder}' is not a folder", code="bad_folder")
+    pool = _pool(resolve)
+    target = find_bin(pool.GetRootFolder(), bin_path)
+    clips = list(walk_clips(target)) if recursive else list(target.GetClipList() or [])
+    if not clips:
+        raise ResolveError(f"Bin '{bin_path or '/'}' has no clips", code="empty_range")
+    done = pool.RelinkClips(clips, os.path.abspath(folder))
+    if not done:
+        raise ResolveError(f"RelinkClips returned False for {len(clips)} clips of '{bin_path or '/'}'", code="relink_failed",
+                           hint="The files must have the same names (and relative layout) in the new folder")
+    root = os.path.abspath(folder)
+    off = [c.GetName() for c in clips if not str(c.GetClipProperty("File Path") or "").startswith(root)]
+    return {"bin": bin_path or "/", "clips": len(clips), "relinked": len(clips) - len(off), "not_under_folder": off}
+
+
 def tree(resolve, folder=None):
     folder = folder or _pool(resolve).GetRootFolder()
     return {

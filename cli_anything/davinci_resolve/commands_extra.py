@@ -391,6 +391,17 @@ def register(cli, run, item_selector, groups):
         """Rename a track."""
         run(ctx, timeline.track_name, track_type, index, name)
 
+    @tg.command("insert-gap")
+    @click.option("--timeline", help="Default: current.")
+    @click.option("--at", type=click.IntRange(min=0), required=True, help="Timeline-relative frame where the space opens.")
+    @click.option("--frames", type=click.IntRange(min=1), required=True)
+    @click.option("--exclude", multiple=True, metavar="audio:N", help="Track that stays put (repeatable), e.g. the music.")
+    @_yes
+    @click.pass_context
+    def _(ctx, timeline, at, frames, exclude, yes):
+        """Open empty space: items from --at on move right (last first, count checked), markers follow."""
+        run(ctx, timeline_core.insert_gap, at, frames, exclude, timeline, yes)
+
     @tg.command("move-items")
     @click.option("--track", default="video:1", show_default=True, help="Track like video:1.")
     @click.option("--item", "items", type=int, multiple=True, required=True, help="1-based item (repeatable).")
@@ -461,11 +472,13 @@ def register(cli, run, item_selector, groups):
     @ig.command("decompose")
     @sel
     @click.option("--linked", is_flag=True, help="Also decompose the linked items.")
+    @click.option("--move-map", multiple=True, metavar="video:3=video:4",
+                  help="After the decompose, move the new items from one track to another (repeatable), e.g. video:3=video:4 audio:2=audio:3.")
     @_yes
     @click.pass_context
-    def _(ctx, timeline, track, item, linked, yes):
+    def _(ctx, timeline, track, item, linked, move_map, yes):
         """Replace a compound clip with the clips inside it (DecomposeInPlace). Resolve 21.2.1+."""
-        run(ctx, titem.decompose, timeline, track, item, linked, yes)
+        run(ctx, titem.decompose, timeline, track, item, linked, yes, move_map)
 
     @ig.command("loudness")
     @sel

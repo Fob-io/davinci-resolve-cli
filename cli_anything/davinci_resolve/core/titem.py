@@ -334,7 +334,7 @@ def set_edge(resolve, timeline, track, item, edge, frame, subframe=False, linked
     return {"item": clip.GetName(), "start": new_start, "end": new_end}
 
 
-def decompose(resolve, timeline, track, item, linked=False, yes=False):
+def decompose(resolve, timeline, track, item, linked=False, yes=False, move_map=()):
     """TimelineItem.DecomposeInPlace: replace a compound clip with the clips inside it."""
     if not yes:
         raise ResolveError("item decompose replaces the compound clip with its contents. Re-run with --yes to confirm")
@@ -359,9 +359,48 @@ def decompose(resolve, timeline, track, item, linked=False, yes=False):
              for uid, (label, row) in after.items() if uid not in before for x in row if x.GetUniqueId() == uid]
     if not added:
         raise ResolveError(f"'{name}' disappeared but no new item appeared: check the timeline (undo in Resolve)")
-    return {"decomposed": name, "items": added,
+    moved = _move_back(tl, move_map, before, after) if move_map else []
+    return {"decomposed": name, "items": added, **({"moved": moved} if moved else {}),
             "note": "Effects and grades set on the compound itself are lost, and every track of the inner timeline "
                     "(B-roll, music) comes in: check the result"}
+
+
+def _parse_map(pairs):
+    """("video:3=video:4", "audio:2=audio:3") -> [(("video", 3), ("video", 4)), ...]; the type must stay the same."""
+    out = []
+    for pair in pairs:
+        src, _, dst = pair.partition("=")
+        try:
+            (k1, n1), (k2, n2) = (tuple(part.split(":")) for part in (src, dst))
+            if k1 != k2 or k1 not in ("video", "audio"):
+                raise ValueError
+            out.append(((k1, int(n1)), (k2, int(n2))))
+        except ValueError:
+            raise ResolveError(f"--move-map takes video:3=video:4 or audio:2=audio:3, got '{pair}'", code="bad_map")
+    return out
+
+
+def _move_back(tl, move_map, before, after_rows):
+    """After a decompose put the new items on the tracks the map says (same frame, other track), one at a time."""
+    move = versions.method([tl], "MoveItems", "item decompose --move-map")
+    moved = []
+    for (kind, src), (_, dst) in _parse_map(move_map):
+        if dst > tl.GetTrackCount(kind):
+            raise ResolveError(f"No track {kind}:{dst}: add it first (timeline add-track)", code="bad_track")
+        new = [x for x in tl.GetItemListInTrack(kind, src) or [] if x.GetUniqueId() not in before]
+        if not new:
+            moved.append({"warning": f"no new item on {kind}:{src}: nothing moved for {kind}:{src}={kind}:{dst}"})
+            continue
+        for x in sorted(new, key=lambda x: -x.GetStart()):
+            start = x.GetStart()
+            busy = [y for y in tl.GetItemListInTrack(kind, dst) or [] if y.GetStart() < x.GetEnd() and y.GetEnd() > start]
+            if busy:
+                raise ResolveError(f"{kind}:{dst} is taken at frame {start:g} by '{busy[0].GetName()}': "
+                                   f"{len(moved)} items already moved", code="would_overwrite")
+            if not move([x], {"startFrame": start, "trackIndex": dst}, False):
+                raise ResolveError(f"MoveItems failed for '{x.GetName()}' ({kind}:{src} -> {dst}); {len(moved)} items already moved")
+            moved.append({"name": x.GetName(), "from": f"{kind}:{src}", "to": f"{kind}:{dst}", "start": start})
+    return moved
 
 
 def loudness(resolve, timeline, track, item, standard="EBU R128"):

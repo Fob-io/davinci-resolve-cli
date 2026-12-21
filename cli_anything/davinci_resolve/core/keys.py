@@ -36,11 +36,18 @@ def dialogs():
 
 def press(key):
     """Send a key, only if Resolve really is in front: it must never land in another app."""
-    sent = osascript('tell application "DaVinci Resolve" to activate', "delay 0.7",
-                     'tell application "System Events"', 'if frontmost of process "Resolve" then',
-                     key, 'return "sent"', "end if", "end tell")
-    if sent != "sent":
-        raise ResolveError("Resolve did not come to the front: no key was sent", code="keys_failed")
+    for delay in ("0.7", "1.5"):  # the second try gives a slow window switch more time
+        sent = osascript('tell application "DaVinci Resolve" to activate', f"delay {delay}",
+                         'tell application "System Events"', 'if frontmost of process "Resolve" then',
+                         key, 'return "sent"', "end if", "end tell")
+        if sent == "sent":
+            return
+    raise ResolveError("Resolve did not come to the front: no key was sent", code="keys_failed")
+
+
+def bring_to_front():
+    """Resolve's menus only report their real state while it is the frontmost app."""
+    osascript('tell application "DaVinci Resolve" to activate', "delay 0.7")
 
 
 def wait(done, seconds):
@@ -64,6 +71,54 @@ def edit_menu_entry(prefix):
     return (title, enabled.strip() == "true") if title else None
 
 
+_HISTORY = ('tell application "System Events" to tell process "Resolve"',
+            'set out to {}',
+            'repeat with mi in (menu items of menu 1 of menu item "History" of menu 1 of menu bar item "Edit" of menu bar 1)',
+            'set m to value of attribute "AXMenuItemMarkChar" of mi',
+            'if m is missing value then set m to ""',
+            'try', 'set n to name of mi', 'on error', 'set n to ""', 'end try',
+            'if n is not missing value and n is not "" then set end of out to (m as text) & "|" & n',
+            'end repeat', 'set AppleScript\'s text item delimiters to linefeed', 'return out as text', 'end tell')
+
+
+def history():
+    """Edit > History as [(action name, is_current)], newest first, or None if the menu cannot be read.
+    The entry with the check mark is what Undo would take back; the one above it is what Redo would redo."""
+    try:
+        text = osascript(*_HISTORY)
+    except ResolveError:
+        return None
+    rows = [line.partition("|") for line in text.splitlines() if "|" in line]
+    rows = [(name, mark.strip() != "") for mark, _, name in rows if name != "Open History Window"]
+    return rows or None
+
+
+def next_action_name(action):
+    """Name of the action the next undo/redo would touch ("Enable 1 item"), or None when unknown."""
+    rows = history()
+    if not rows:
+        return None
+    current = next((i for i, (_, marked) in enumerate(rows) if marked), None)
+    if current is None:
+        return None
+    if action == "undo":
+        return rows[current][0]
+    return rows[current - 1][0] if current > 0 else None
+
+
+def _possible(action, prefix):
+    """(possible, label) for the next undo/redo. Edit > History is the authority (the checked entry is the current state:
+    undo needs an older entry below it, redo a newer one above); the Edit menu entry only when History cannot be read."""
+    rows = history()
+    current = next((i for i, (_, marked) in enumerate(rows or []) if marked), None)
+    if rows and current is not None:
+        if action == "undo":
+            return current < len(rows) - 1, rows[current][0]
+        return current > 0, rows[current - 1][0] if current > 0 else None
+    entry = edit_menu_entry(prefix)
+    return (entry[1] if entry else True), (entry[0] if entry else prefix)
+
+
 def _history(resolve, action, steps, dry_run):
     require_macos(action)
     if not 1 <= steps <= 50:
@@ -71,18 +126,30 @@ def _history(resolve, action, steps, dry_run):
     prefix, key = ("Undo", UNDO_KEY) if action == "undo" else ("Redo", REDO_KEY)
     if dialogs():
         raise ResolveError("A dialog is open in Resolve: close it and retry", code="dialog_open")
-    entry = edit_menu_entry(prefix)
-    if entry is not None and not entry[1]:
-        raise ResolveError(f"Nothing to {action}: the Edit menu entry '{entry[0]}' is disabled", code="nothing_to_do")
+    page = resolve.GetCurrentPage()
+    if page != "edit":  # Cmd+Z does nothing on the Deliver page, and the timeline is the Edit page's
+        resolve.OpenPage("edit")
+    try:
+        return _history_run(resolve, action, prefix, key, steps, dry_run)
+    finally:
+        if page and page != "edit":
+            resolve.OpenPage(page)
+
+
+def _history_run(resolve, action, prefix, key, steps, dry_run):
+    bring_to_front()
+    possible, label = _possible(action, prefix)
+    if not possible:
+        raise ResolveError(f"Nothing to {action}", code="nothing_to_do")
     if dry_run:
-        return {"dry_run": True, "action": action, "steps": steps, "next": entry[0] if entry else None}
+        return {"dry_run": True, "action": action, "steps": steps, "next": label}
     done = []
     for _ in range(steps):
-        entry = edit_menu_entry(prefix)
-        if entry is not None and not entry[1]:
+        possible, label = _possible(action, prefix)
+        if not possible:
             break
         press(key)
-        done.append(entry[0] if entry else prefix)
+        done.append(label)
         time.sleep(0.3)
     if not done:
         raise ResolveError(f"Nothing to {action}", code="nothing_to_do")
