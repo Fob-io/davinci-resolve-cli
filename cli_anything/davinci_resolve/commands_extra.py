@@ -5,7 +5,7 @@ import json
 
 import click
 
-from cli_anything.davinci_resolve.core import audit, color, compound, edit, effects, fusion, library, media, presets, render, timeline, titem
+from cli_anything.davinci_resolve.core import audit, keys, color, compound, edit, effects, fusion, library, media, presets, render, timeline, titem
 from cli_anything.davinci_resolve.core import timeline as timeline_core
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError
 
@@ -1236,3 +1236,24 @@ def register_compound(cli, run, item_selector):
     def _(ctx, timeline, track, item):
         """Open the compound as a timeline tab, so tracks, locks and gaps inside it can be edited. Switch back with 'timeline set'."""
         run(ctx, compound.open_in_timeline, timeline, track, item)
+
+
+def register_keys(cli, run):
+    """Functions the scripting API lacks, done with keystrokes (macOS). automix lives under `timeline` but uses the same module."""
+
+    @cli.group("keys")
+    def kg():
+        """Keystroke functions: undo, redo. Resolve is brought to the front first; keys never go to another app."""
+
+    for name, fn, key in (("undo", keys.undo, "Cmd+Z"), ("redo", keys.redo, "Cmd+Shift+Z")):
+        def make(name=name, fn=fn, key=key):
+            @kg.command(name)
+            @click.option("--steps", type=click.IntRange(min=1, max=50), default=1, show_default=True)
+            @click.option("--dry-run", is_flag=True, help="Only read the Edit menu entry: say what would happen.")
+            @click.pass_context
+            def _(ctx, steps, dry_run):
+                run(ctx, fn, steps, dry_run)
+            _.__doc__ = (f"{key} in Resolve, N times. It also {name}s Fabio's manual actions, and some changes made through the "
+                         "API may not be on the undo stack: check the timeline after. Refuses when the Edit menu entry is disabled.")
+            return _
+        make()

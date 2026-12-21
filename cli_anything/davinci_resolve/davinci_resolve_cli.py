@@ -843,6 +843,7 @@ commands_extra.register(cli, _run, _item_selector, {
     "render": render_group, "project": project_group, "stills": stills_group,
 })
 commands_extra.register_compound(cli, _run, _item_selector)
+commands_extra.register_keys(cli, _run)
 agent.register(cli, _run, _emit)
 
 

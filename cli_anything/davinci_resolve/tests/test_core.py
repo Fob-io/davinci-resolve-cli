@@ -1215,6 +1215,40 @@ class TestFusionPointCompare:
         assert not fusion._same({1: 0.5, 2: 0.3}, [0.5, 0.25])
 
 
+class TestUndoRedo:
+    def run(self, monkeypatch, entries, *args):
+        from cli_anything.davinci_resolve.core import keys
+        sent, queue = [], iter(entries)
+        monkeypatch.setattr(keys.sys, "platform", "darwin")
+        monkeypatch.setattr(keys, "dialogs", lambda: 0)
+        monkeypatch.setattr(keys, "press", sent.append)
+        monkeypatch.setattr(keys.time, "sleep", lambda s: None)
+        monkeypatch.setattr(keys, "edit_menu_entry", lambda prefix: next(queue))
+        code, data = invoke(monkeypatch, edit_resolve(EditTimeline([Clip("a", 0, 10)])), "keys", *args)
+        return code, data, sent
+
+    def test_undo_steps_reports_entries_and_state(self, monkeypatch):
+        code, data, sent = self.run(monkeypatch, [("Undo Delete", True)] * 3, "undo", "--steps", "2")
+        assert code == 0 and len(sent) == 2 and data["entries"] == ["Undo Delete"] * 2 and "timeline" in data, data
+        assert "z" in sent[0] and "shift" not in sent[0]
+
+    def test_redo_uses_shift(self, monkeypatch):
+        code, data, sent = self.run(monkeypatch, [("Redo Cut", True)] * 2, "redo")
+        assert code == 0 and "shift down" in sent[0]
+
+    def test_disabled_entry_refuses(self, monkeypatch):
+        code, data, sent = self.run(monkeypatch, [("Undo", False)], "undo")
+        assert code == 1 and data["error_code"] == "nothing_to_do" and not sent
+
+    def test_dry_run_sends_nothing(self, monkeypatch):
+        code, data, sent = self.run(monkeypatch, [("Undo Trim", True)], "undo", "--dry-run")
+        assert code == 0 and data["next"] == "Undo Trim" and not sent
+
+    def test_stops_when_the_stack_runs_out(self, monkeypatch):
+        code, data, sent = self.run(monkeypatch, [("Undo A", True), ("Undo A", True), ("Undo", False)], "undo", "--steps", "5")
+        assert code == 0 and data["steps_done"] == 1 and len(sent) == 1
+
+
 class TestFrames:
     def test_cuts_are_labelled_and_paged(self, monkeypatch, tmp_path):
         tl = EditTimeline([Clip("a", 0, 100), Clip("b", 100, 200), Clip("x", 90, 110, ("video", 1), "Cross Dissolve"),

@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 
+from cli_anything.davinci_resolve.core import keys
 from cli_anything.davinci_resolve.core.timeline import (
     _restore_markers, _restore_marks, _rows, _timecode, find_item, find_timeline,
 )
@@ -275,42 +276,8 @@ def frames(resolve, path, at=(), cuts=False, max_dimension=2000, per_sheet=36):
 # ---- AI Audio Assistant ---------------------------------------------------------
 # The one thing here with no scripting API: it is driven with the keyboard (macOS only).
 
-_AUTOMIX_KEY = 'keystroke "m" using control down'
-_RETURN_KEY = "key code 36"
-
-
-def _osascript(*lines):
-    done = subprocess.run(["osascript"] + [a for line in lines for a in ("-e", line)],
-                          capture_output=True, text=True, timeout=30)
-    if done.returncode:
-        raise ResolveError(f"osascript failed: {done.stderr.strip()}", code="keys_failed",
-                           hint="Allow this terminal under System Settings > Privacy & Security > Accessibility")
-    return done.stdout.strip()
-
-
-def _dialogs():
-    """Resolve's open dialogs: they are the windows that are not standard windows."""
-    return int(_osascript('tell application "System Events" to tell process "Resolve" to '
-                          'count (windows whose subrole is not "AXStandardWindow")'))
-
-
-def _press(key):
-    """Send a key, only if Resolve really is in front: it must never land in another app."""
-    sent = _osascript('tell application "DaVinci Resolve" to activate', "delay 0.7",
-                      'tell application "System Events"', 'if frontmost of process "Resolve" then',
-                      key, 'return "sent"', "end if", "end tell")
-    if sent != "sent":
-        raise ResolveError("Resolve did not come to the front: no key was sent", code="keys_failed")
-
-
-def _wait(done, seconds):
-    end = time.monotonic() + seconds
-    while True:
-        if done():
-            return True
-        if time.monotonic() > end:
-            return False
-        time.sleep(1)
+_AUTOMIX_KEY, _RETURN_KEY = keys.AUTOMIX_KEY, keys.RETURN_KEY
+_osascript, _dialogs, _press, _wait = keys.osascript, keys.dialogs, keys.press, keys.wait
 
 
 def _volumes(tl):
@@ -326,8 +293,7 @@ def automix(resolve, wait=600, track=None):
 
     track="audio:N" mixes only that track: the other audio tracks are locked for the run and unlocked after
     (assumes Auto Mix skips locked tracks: check the result's "clips")."""
-    if sys.platform != "darwin":
-        raise ResolveError("automix drives the keyboard and works on macOS only", code="unsupported")
+    keys.require_macos("automix")
     tl = current_timeline(resolve)
     only = None
     if track is not None:
