@@ -19,21 +19,29 @@ def find_bin(folder, path):
     return folder
 
 
+_NO_FILE = ("timeline", "compound", "multicam", "fusion")  # pool items without a file of their own
+
+
 def relink(resolve, bin_path, folder, recursive=False):
     """MediaPool.RelinkClips for the clips of ONE bin (never the whole pool: reading every clip's properties has made
     Resolve quit). `folder` is where the files now are; each clip is verified afterwards by its "File Path"."""
+    folder = os.path.abspath(os.path.expanduser(folder))
     if not os.path.isdir(folder):
         raise ResolveError(f"'{folder}' is not a folder", code="bad_folder")
+    if recursive and not bin_path.strip("/"):
+        raise ResolveError("--recursive on the root bin would read the whole media pool, which has made Resolve quit: "
+                           "name a bin", code="whole_pool")
     pool = _pool(resolve)
     target = find_bin(pool.GetRootFolder(), bin_path)
-    clips = list(walk_clips(target)) if recursive else list(target.GetClipList() or [])
+    listed = list(walk_clips(target)) if recursive else list(target.GetClipList() or [])
+    clips = [c for c in listed if not any(w in str(c.GetClipProperty("Type") or "").lower() for w in _NO_FILE)]
     if not clips:
-        raise ResolveError(f"Bin '{bin_path or '/'}' has no clips", code="empty_range")
-    done = pool.RelinkClips(clips, os.path.abspath(folder))
+        raise ResolveError(f"Bin '{bin_path or '/'}' has no clips with a file", code="empty_range")
+    done = pool.RelinkClips(clips, folder)
     if not done:
         raise ResolveError(f"RelinkClips returned False for {len(clips)} clips of '{bin_path or '/'}'", code="relink_failed",
                            hint="The files must have the same names (and relative layout) in the new folder")
-    root = os.path.abspath(folder)
+    root = os.path.join(folder, "")  # with the separator: /Day1_old is not under /Day1
     off = [c.GetName() for c in clips if not str(c.GetClipProperty("File Path") or "").startswith(root)]
     return {"bin": bin_path or "/", "clips": len(clips), "relinked": len(clips) - len(off), "not_under_folder": off}
 
@@ -64,8 +72,10 @@ def list_clips(resolve, bin_path=""):
 def create_bin(resolve, name, parent=""):
     pool = _pool(resolve)
     parent_folder = find_bin(pool.GetRootFolder(), parent)
+    if any(f.GetName() == name for f in parent_folder.GetSubFolderList() or []):  # AddSubFolder would make a second one
+        raise ResolveError(f"Bin '{f'{parent}/{name}'.strip('/')}' already exists", code="bin_exists")
     if pool.AddSubFolder(parent_folder, name) is None:
-        raise ResolveError(f"AddSubFolder('{name}') failed (duplicate name?)")
+        raise ResolveError(f"AddSubFolder('{name}') failed")
     return {"bin": f"{parent}/{name}".strip("/")}
 
 
@@ -108,18 +118,31 @@ def walk_clips(folder):
         yield from walk_clips(sub)
 
 
+def named_clips(pool, name, bin_path=None):
+    """Clips called `name` in the whole pool, or directly in the bin `bin_path`."""
+    if bin_path is not None:
+        return [c for c in find_bin(pool.GetRootFolder(), bin_path).GetClipList() or [] if c.GetName() == name]
+    return [c for c in walk_clips(pool.GetRootFolder()) if c.GetName() == name]
+
+
+def only_clip(clips, name):
+    """The single clip of `clips`; two clips with the same name are an error, never a silent first match."""
+    if not clips:
+        raise ResolveError(f"Clip '{name}' not found in the media pool")
+    if len(clips) > 1:
+        raise ResolveError(f"{len(clips)} clips are named '{name}'. Select one with --bin PATH, or rename them",
+                           code="ambiguous_clip")
+    return clips[0]
+
+
 def select_clips(resolve, clip=None, bin_path=None, recursive=False):
     """Clips named by --clip NAME (whole pool) or --bin PATH ('/' = root); exactly one."""
     if (clip is None) == (bin_path is None):
         raise ResolveError("Pass exactly one of --clip NAME or --bin PATH")
-    root = _pool(resolve).GetRootFolder()
+    pool = _pool(resolve)
     if clip is not None:
-        found = [c for c in walk_clips(root) if c.GetName() == clip]
-        if not found:
-            raise ResolveError(f"Clip '{clip}' not found in the media pool")
-        if len(found) > 1:
-            raise ResolveError(f"{len(found)} clips are named '{clip}'. Select them with --bin PATH")
-        return found
+        return [only_clip(named_clips(pool, clip), clip)]
+    root = pool.GetRootFolder()
     folder = find_bin(root, bin_path)
     return list(walk_clips(folder)) if recursive else list(folder.GetClipList() or [])
 

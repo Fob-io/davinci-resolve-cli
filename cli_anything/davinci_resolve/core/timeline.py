@@ -1,9 +1,11 @@
 """Timelines, track items, markers, interchange import/export."""
+import math
 import os
 import re
+import shlex
 import time
 
-from cli_anything.davinci_resolve.core.media import walk_clips
+from cli_anything.davinci_resolve.core.media import named_clips, only_clip
 from cli_anything.davinci_resolve.utils import versions as gate  # `versions` is a function here
 from cli_anything.davinci_resolve.utils.resolve_backend import (
     ResolveError, current_project, current_timeline,
@@ -33,6 +35,44 @@ def find_timeline(project, name=None):
     raise ResolveError(f"Timeline '{name}' not found")
 
 
+TRACK_KINDS = ("video", "audio", "subtitle")
+_TRACK_LETTERS = {"v": "video", "a": "audio", "s": "subtitle"}
+_TRACK = re.compile(r"(?:(video|audio|subtitle|[vas])(?::?([1-9]\d*))?|([1-9]\d*))", re.IGNORECASE)
+
+
+def parse_track(track, kinds=TRACK_KINDS, default_kind=None):
+    """The one parser of track labels: 'video:2', 'V2' and 'video' (= video:1); a bare '2' only with `default_kind`.
+    Returns (type, number) or raises bad_track."""
+    match = _TRACK.fullmatch(str(track or "").strip())
+    if match:
+        word = (match[1] or default_kind or "").lower()
+        kind = _TRACK_LETTERS.get(word, word)
+        if kind in kinds:
+            return kind, int(match[2] or match[3] or 1)
+    raise ResolveError(f"Bad track '{track}': use {' or '.join(f'{k}:N' for k in kinds)}", code="bad_track")
+
+
+def is_transition(item):
+    return "TransitionType" in (item.GetProperty() or {})
+
+
+BACKUP_DIR = os.path.join("~", ".cli-anything-davinci-resolve", "backups")
+
+
+def backup_timeline(resolve, tl, path=None):
+    """Write a .drt of the timeline (default folder BACKUP_DIR) and return its path; raises before anything is changed."""
+    path = os.path.abspath(os.path.expanduser(path or os.path.join(
+        BACKUP_DIR, f"{tl.GetName()}-{time.strftime('%Y%m%d-%H%M%S')}.drt".replace(os.sep, "_"))))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not tl.Export(path, resolve.EXPORT_DRT) or not os.path.exists(path):
+        raise ResolveError(f"Backup to '{path}' failed: nothing was changed", code="backup_failed")
+    return path
+
+
+def restore_hint(path):
+    return f"Restore with: timeline import {shlex.quote(path)}"
+
+
 class AtFrame(int):
     """--item @FRAME: the item on the track that covers this timeline-relative frame (transitions never match),
     so the number does not depend on how many transitions the track holds."""
@@ -42,12 +82,12 @@ def find_item(project, timeline_name, track, index):
     """TimelineItem at 1-based position `index` on `track` ('video:1'), or covering frame `index` if an AtFrame."""
     if not track or index is None or (not index and not isinstance(index, AtFrame)):
         raise ResolveError("TimelineItem needs --track video:1 and --item N (1-based) or --item @FRAME")
-    track_type, _, track_no = track.partition(":")
+    track_type, track_no = parse_track(track)
     tl = find_timeline(project, timeline_name)
-    items = tl.GetItemListInTrack(track_type, int(track_no or 1)) or []
+    items = tl.GetItemListInTrack(track_type, track_no) or []
     if isinstance(index, AtFrame):
         frame = tl.GetStartFrame() + int(index)
-        hits = [x for x in items if x.GetStart() <= frame < x.GetEnd() and "TransitionType" not in (x.GetProperty() or {})]
+        hits = [x for x in items if x.GetStart() <= frame < x.GetEnd() and not is_transition(x)]
         if not hits:
             raise ResolveError(f"No item on {track} covers frame {int(index)}", code="no_item")
         return hits[0]
@@ -87,14 +127,15 @@ def create(resolve, name, width=None, height=None, fps=None, mismatch=None):
     if width is not None:
         settings.update(timelineResolutionWidth=str(width), timelineResolutionHeight=str(height))
     if fps is not None:
-        settings["timelineFrameRate"] = str(fps)
+        settings["timelineFrameRate"] = f"{fps:g}"  # "25", not "25.0"
     if mismatch is not None:
         settings["timelineInputResMismatchBehavior"] = mismatch
     if settings:
         failed = [k for k, v in {"useCustomSettings": "1", **settings}.items() if not tl.SetSetting(k, v)]
         if failed:
-            raise ResolveError(f"Timeline '{name}' was created but these settings were refused: {failed}",
-                               code="settings_failed", hint="An fps cannot change once a timeline has clips; delete and retry")
+            removed = pool.DeleteTimelines([tl])
+            raise ResolveError(f"Resolve refused these settings: {failed}. The empty timeline '{name}' "
+                               + ("was removed again" if removed else "is still there: delete it"), code="settings_failed")
     return {"timeline": name, **({"settings": settings} if settings else {})}
 
 
@@ -197,14 +238,16 @@ def _text_of(item):
 
 def _kind(item, track_type, neighbours):
     """What a timeline item is: clip, still, compound, fusion_clip, nested_timeline, title, generator,
-    adjustment, transition or subtitle. Transitions and generators carry no media: told apart by
-    overlap with the neighbouring items, then by name."""
+    adjustment, transition or subtitle. Older versions do not report TransitionType: there a transition is told
+    from a generator by overlap with the neighbouring items, then by name."""
     if track_type == "subtitle":
         return "subtitle"
     source = item.GetMediaPoolItem()
     if source:
         media_type = (source.GetClipProperty("Type") or "").lower()
         return next((k for w, k in _MEDIA_KINDS.items() if w in media_type), "clip")
+    if is_transition(item):
+        return "transition"
     name = (item.GetName() or "").lower()
     if "adjustment" in name:
         return "adjustment"
@@ -216,10 +259,11 @@ def _kind(item, track_type, neighbours):
     return "transition" if any(w in name for w in _TRANSITION_WORDS) else "generator"
 
 
-def _item_row(item, full, track_type="video", neighbours=(), text=False):
+def _item_row(item, full, track_type="video", neighbours=(), text=False, base=0):
     start, end = item.GetStart(), item.GetEnd()
     duration = item.GetDuration()
     row = {"name": item.GetName(), "kind": _kind(item, track_type, neighbours), "start": start, "end": end,
+           "rel_start": start - base if start is not None else None,
            "duration": duration if duration is not None else (end - start if None not in (start, end) else None)}
     if row["kind"] == "subtitle":
         row["text"] = row["name"]
@@ -240,7 +284,8 @@ def _item_row(item, full, track_type="video", neighbours=(), text=False):
 
 def _track_rows(tl, track_type, track, full, text):
     listed = tl.GetItemListInTrack(track_type, track) or []
-    return [_item_row(i, full, track_type, listed, text) for i in listed]
+    base = tl.GetStartFrame() or 0
+    return [_item_row(i, full, track_type, listed, text, base) for i in listed]
 
 
 def items(resolve, track_type="video", track=1, full=False, text=False, timeline_name=None):
@@ -303,8 +348,9 @@ def export(resolve, path, fmt):
     if const is None:
         available = sorted(a[7:].lower() for a in dir(resolve) if a.startswith("EXPORT_") and a[7:].isupper())
         raise ResolveError(f"Unknown format '{fmt}'. Available: {available}")
-    if not tl.Export(path, const):
-        raise ResolveError(f"Export to '{path}' failed")
+    path = os.path.abspath(os.path.expanduser(path))
+    if not tl.Export(path, const) or not os.path.exists(path):
+        raise ResolveError(f"Export to '{path}' failed: no file was written")
     return {"exported": path, "format": fmt}
 
 
@@ -314,6 +360,7 @@ def import_file(resolve, path, name=None, no_set_project_settings=False):
     if no_set_project_settings:
         gate.require_option(resolve, "timeline import", "no_set_project_settings")
         options["setProjectSettings"] = False
+    path = os.path.expanduser(path)
     if not os.path.exists(path):
         raise ResolveError(f"Timeline file not found: {path}")
     if os.path.isdir(path):  # Resolve exports FCPXML as a folder holding Info.fcpxml
@@ -424,7 +471,7 @@ def move_items(resolve, track, items, to, to_track=None, timeline_name=None):
     chosen = [find_item(project, timeline_name, track, n) for n in items]
     wanted = {x.GetUniqueId() for x in chosen}
     linked = {y.GetUniqueId() for x in chosen for y in (x.GetLinkedItems() or [])}
-    kind, index = track.split(":")[0], int(track.split(":")[-1])
+    kind, index = parse_track(track)
     if to_track is not None and not 1 <= to_track <= tl.GetTrackCount(kind):
         raise ResolveError(f"No track {kind}:{to_track} (add it with 'timeline add-track')")
     delta = to - min(x.GetStart() for x in chosen)
@@ -437,6 +484,11 @@ def move_items(resolve, track, items, to, to_track=None, timeline_name=None):
                 start = x.GetStart()
                 target = (kind, to_track) if to_track and x.GetUniqueId() in wanted else where
                 group.append((where, start, x.GetEnd() - start, target))
+    base = tl.GetStartFrame()
+    early = min(start + delta for _, start, _, _ in group)
+    if early < base:
+        raise ResolveError(f"An item would land on frame {early:g}, before the timeline start ({base})", code="bad_range",
+                           hint="--to is absolute, like 'start' in timeline items (not rel_start)")
     moving = wanted | linked
     for where, start, length, target in group:
         for other in rows.get(target, []):
@@ -464,44 +516,46 @@ def move_items(resolve, track, items, to, to_track=None, timeline_name=None):
     return {"moved": len(group), "offset": delta, "track": f"{kind}:{to_track or index}"}
 
 
-def insert_gap(resolve, at, frames, exclude=(), timeline_name=None, yes=False):
+def insert_gap(resolve, at, frames, exclude=(), timeline_name=None, yes=False, backup=None):
     """Open `frames` of empty space at timeline-relative frame `at`: every item starting at or after it moves right,
-    last first, one MoveItems each, the item count checked after every move. Markers at or after `at` follow.
+    last first, one MoveItems each, the clip count checked after every move. Markers at or after `at` follow.
     Tracks in `exclude` (e.g. a music track "audio:3") stay put. Transitions move with their clips (they are not moved
-    on their own) and their count is checked at the end. Nothing may cross `at`: cut there first."""
+    on their own) and a lost one is reported at the end. Nothing may cross `at`: cut there first. A .drt comes first."""
     if not yes:
         raise ResolveError("insert-gap moves most of the timeline. Re-run with --yes to confirm")
     if frames < 1 or at < 0:
         raise ResolveError("--at must be >= 0 and --frames >= 1", code="bad_range")
     project = current_project(resolve)
     tl = find_timeline(project, timeline_name)
-    move = gate.method([tl], "MoveItems", "timeline insert-gap")
-    skip = set()
-    for label in exclude:
-        kind, _, number = label.partition(":")
-        if kind not in ("video", "audio", "subtitle") or not number.isdigit():
-            raise ResolveError(f"--exclude takes video:N / audio:N, got '{label}'", code="bad_track")
-        skip.add((kind, int(number)))
+    move = gate.method([tl], "MoveItems", "timeline insert-gap", gate.V21_1_2)
+    everything = _rows(tl)
+    skip = {parse_track(label) for label in exclude}
+    unknown = [f"{t}:{n}" for t, n in sorted(skip) if (t, n) not in everything]
+    if unknown:
+        raise ResolveError(f"--exclude names tracks the timeline does not have: {unknown}", code="bad_track")
     base = tl.GetStartFrame()
     point = base + at
-    rows = {where: row for where, row in _rows(tl).items() if where not in skip}
+    rows = {where: row for where, row in everything.items() if where not in skip}
     locked = [f"{t}:{n}" for (t, n) in rows if tl.GetIsTrackLocked(t, n)]
     if locked:
         raise ResolveError(f"Locked tracks cannot move: {locked}", code="track_locked")
     crossing = [f"{t}:{n} '{x.GetName()}'" for (t, n), row in rows.items() for x in row
-                if x.GetStart() < point < x.GetEnd() and "TransitionType" not in (x.GetProperty() or {})]
+                if x.GetStart() < point < x.GetEnd() and not is_transition(x)]
     if crossing:
         raise ResolveError(f"These items cross frame {at}: {crossing}. Cut there first", code="item_crosses")
 
-    def is_transition(x):
-        return "TransitionType" in (x.GetProperty() or {})
+    def count(now):
+        """(clips, transitions). A move may drop a crossfade: that is reported, it must not stop the shift halfway."""
+        fades = sum(is_transition(x) for row in now.values() for x in row)
+        return sum(map(len, now.values())) - fades, fades
 
+    # subtitles first: if Resolve refuses to move them, it does so before any clip has moved
     todo = sorted(((x.GetStart(), where, x) for where, row in rows.items() for x in row
-                   if x.GetStart() >= point and not is_transition(x)), key=lambda t: -t[0])
+                   if x.GetStart() >= point and not is_transition(x)), key=lambda t: (t[1][0] != "subtitle", -t[0]))
     markers = tl.GetMarkers() or {}
-    total = sum(len(r) for r in _rows(tl).values())
-    transitions = sum(is_transition(x) for r in _rows(tl).values() for x in r)
-    uids = {x.GetUniqueId(): start for start, _, x in todo}
+    clips, transitions = count(everything)
+    path = backup_timeline(resolve, tl, backup)
+    hint = restore_hint(path)
     moved = 0
     for start, where, item in todo:
         goal = start + frames
@@ -511,15 +565,14 @@ def insert_gap(resolve, at, frames, exclude=(), timeline_name=None, yes=False):
             continue
         if current != start or not move([item], {"startFrame": goal}, False):
             raise ResolveError(f"Move stopped after {moved} of {len(todo)} items at {where[0]}:{where[1]} frame {start - base:g}: "
-                               "check with 'timeline dump' before anything else", code="move_failed")
-        after = _rows(tl)
-        if sum(len(r) for r in after.values()) != total or item.GetStart() != goal:
+                               f"check with 'timeline dump' before anything else. {hint}", code="move_failed", hint=hint)
+        now, _ = count(_rows(tl))
+        if now != clips or item.GetStart() != goal:
             raise ResolveError(f"After moving {where[0]}:{where[1]} frame {start - base:g} the timeline has "
-                               f"{sum(len(r) for r in after.values())} items, expected {total}", code="count_changed")
+                               f"{now} clips, expected {clips}. {hint}", code="count_changed", hint=hint)
         moved += 1
-    final = _rows(tl)
-    now_transitions = sum(is_transition(x) for r in final.values() for x in r)
-    result = {"moved": moved, "gap": {"at": at, "frames": frames}, "excluded": sorted(f"{t}:{n}" for t, n in skip)}
+    _, now_transitions = count(_rows(tl))
+    result = {"moved": moved, "gap": {"at": at, "frames": frames}, "excluded": sorted(f"{t}:{n}" for t, n in skip), "backup": path}
     if now_transitions != transitions:
         result["warning"] = f"Transitions: {transitions} before, {now_transitions} now: check the audio crossfades"
     shifted = {(f + frames if f >= at else f): m for f, m in markers.items()}
@@ -549,15 +602,9 @@ _RELOAD_HINT = "If Resolve shows a 'project was modified, reload' dialog, close 
 _DURATION_RETRY = (0, 1, -1, 2, -2, 3, -3, 4, -4)  # AppendToTimeline can be 1-2 frames off when the clip fps differs from the timeline's
 
 
-def _parse_track(track):
-    kind, _, number = track.partition(":")
-    if kind not in ("video", "audio") or not (number or "1").isdigit() or int(number or 1) < 1:
-        raise ResolveError(f"--track must look like video:2 or audio:1, got '{track}'")
-    return kind, int(number or 1)
-
-
-def append_clip(resolve, clip_name, track=None, start=None, end=None, frames=None, at=None, kind=None, timeline=None):
-    """Append a media-pool clip (searched in all bins) to a timeline.
+def append_clip(resolve, clip_name, track=None, start=None, end=None, frames=None, at=None, kind=None, timeline=None,
+                bin_path=None):
+    """Append a media-pool clip (searched in all bins, or only in `bin_path`) to a timeline.
 
     start/end: source frames (end inclusive). frames: exact length on the timeline (end is derived from it
     and retried when the clip fps differs from the timeline's). at: timeline-relative record frame.
@@ -569,14 +616,14 @@ def append_clip(resolve, clip_name, track=None, start=None, end=None, frames=Non
     tl = find_timeline(project, timeline)
     current = project.GetCurrentTimeline()
     pool = project.GetMediaPool()
-    clips = [c for c in walk_clips(pool.GetRootFolder()) if c.GetName() == clip_name]
-    if not clips:  # a timeline name nests that timeline as one clip (video + audio items)
+    clips = named_clips(pool, clip_name, bin_path)
+    if not clips and bin_path is None:  # a timeline name nests that timeline as one clip (video + audio items)
         source = next((t for t in _all(resolve) if t.GetName() == clip_name), None)
         item = source.GetMediaPoolItem() if source is not None else None
         if item is None:
             raise ResolveError(f"Clip '{clip_name}' not found in the media pool, and no timeline has that name")
         clips = [item]
-    clip = clips[0]
+    clip = only_clip(clips, clip_name)
     if current is None or tl.GetName() != current.GetName():  # AppendToTimeline returns None on a timeline that is not current
         project.SetCurrentTimeline(tl)
     try:
@@ -588,28 +635,31 @@ def append_clip(resolve, clip_name, track=None, start=None, end=None, frames=Non
 
 def _append(resolve, project, pool, tl, clip, clip_name, track, start, end, frames, at, kind):
     info = {"mediaPoolItem": clip}
-    track_type, track_no = _parse_track(track) if track else (None, None)
+    track_type, track_no = parse_track(track, ("video", "audio")) if track else (None, None)
+    if kind not in ("video", "audio", "both", None):
+        raise ResolveError("--kind must be video, audio or both")
     if track_type:
         while tl.GetTrackCount(track_type) < track_no:  # a missing track would silently put the clip on track 1
             if not tl.AddTrack(track_type):
                 raise ResolveError(f"AddTrack('{track_type}') failed while creating {track}")
         info["trackIndex"] = track_no
-    if kind not in ("video", "audio", "both", None):
-        raise ResolveError("--kind must be video, audio or both")
     media_type = {"video": 1, "audio": 2}.get(kind) or (2 if track_type == "audio" else None)
     if media_type:
         info["mediaType"] = media_type
-    if at is not None:
-        info["recordFrame"] = tl.GetStartFrame() + at
     tl_fps = float(tl.GetSetting("timelineFrameRate"))
-    still = clip.GetClipProperty("Type") == "Still"
-    if still:
-        # AppendToTimeline ignores startFrame/endFrame for stills: set the length through mark in/out instead
-        if frames:
-            clip.SetMarkInOut(0, frames - 1)
-        return _appended(_append_call(tl, pool, info), clip_name, frames, tl_fps)
     src_fps = float(clip.GetClipProperty("FPS") or tl_fps)
     first = start or 0
+    target = (track_type or ("audio" if kind == "audio" else "video"), track_no or 1)
+    if at is not None:
+        info["recordFrame"] = tl.GetStartFrame() + at
+        # a video range comes out one frame shorter than --end says, so the length is not overestimated here
+        known = frames or (round((end - first) * tl_fps / src_fps) if end is not None else 1)
+        _require_free(tl, target, at, max(known, 1))
+    if clip.GetClipProperty("Type") == "Still":
+        # AppendToTimeline ignores startFrame/endFrame for stills: the length comes from mark in/out, in source frames
+        if frames:
+            clip.SetMarkInOut(0, math.ceil(frames * src_fps / tl_fps - 1e-6) - 1)
+        return _appended(_append_call(tl, pool, info), clip_name, frames, tl_fps)
     if frames is None:
         if start is not None:
             info["startFrame"] = start
@@ -618,18 +668,24 @@ def _append(resolve, project, pool, tl, clip, clip_name, track, start, end, fram
         return _appended(_append_call(tl, pool, info), clip_name, None, tl_fps)
     base = first + round(frames * src_fps / tl_fps) - 1
     # A source length rarely maps to an exact number of timeline frames, so probe one frame off at a time
-    # and keep the closest (exact when the fps allow it).
+    # and keep the closest (exact when the fps allow it). An attempt can come out too long: with a neighbour right
+    # after the free space the attempts are made past the end of the timeline, never over that neighbour.
+    probe = info
+    if at is not None and _busy(tl, target, at, frames + 2 * len(_DURATION_RETRY)):
+        probe = {**info, "recordFrame": int(max(x.GetEnd() for row in _rows(tl).values() for x in row)) + 1000}
     best = None
     for adjust in _DURATION_RETRY:
-        added = _append_call(tl, pool, {**info, "startFrame": first, "endFrame": base + adjust})
+        added = _append_call(tl, pool, {**probe, "startFrame": first, "endFrame": base + adjust})
         if not added:
             break
         off = max(abs(_dur(a) - frames) for a in added)
         if best is None or off < best[0]:
             best = (off, adjust)
-        if off == 0:
+        if off == 0 and probe is info:
             return _appended(added, clip_name, frames, tl_fps)
-        tl.DeleteClips(added, False)  # wrong length: remove the attempt
+        tl.DeleteClips(added, False)  # wrong length, or only a probe: remove the attempt
+        if off == 0:
+            break
     if best is None:
         raise ResolveError(f"AppendToTimeline('{clip_name}') returned nothing", code="append_failed", hint=_RELOAD_HINT)
     added = _append_call(tl, pool, {**info, "startFrame": first, "endFrame": base + best[1]})
@@ -637,8 +693,8 @@ def _append(resolve, project, pool, tl, clip, clip_name, track, start, end, fram
 
 
 def _ids(tl):
-    return {x.GetUniqueId() for t in ("video", "audio") for n in range(1, tl.GetTrackCount(t) + 1)
-            for x in tl.GetItemListInTrack(t, n) or []}
+    """Every item of the timeline, subtitles too: what is not in here after an insert is new, and may be deleted."""
+    return {x.GetUniqueId() for row in _rows(tl).values() for x in row}
 
 
 def _append_call(tl, pool, info):
@@ -649,8 +705,7 @@ def _append_call(tl, pool, info):
     """
     before = _ids(tl)
     pool.AppendToTimeline([info])
-    return [x for t in ("video", "audio") for n in range(1, tl.GetTrackCount(t) + 1)
-            for x in tl.GetItemListInTrack(t, n) or [] if x.GetUniqueId() not in before]
+    return [x for row in _rows(tl).values() for x in row if x.GetUniqueId() not in before]
 
 
 def _dur(item):
@@ -688,14 +743,7 @@ def versions(resolve, base=None):
 
 def _keep(tracks):
     """"V1,A1" -> {("video", 1), ("audio", 1)}."""
-    kinds = {"V": "video", "A": "audio", "S": "subtitle"}
-    keep = set()
-    for part in tracks.split(","):
-        part = part.strip().upper()
-        if part[:1] not in kinds or not part[1:].isdigit() or int(part[1:]) < 1:
-            raise ResolveError(f"Bad track '{part}': use V1, A1, S1...", code="bad_track")
-        keep.add((kinds[part[0]], int(part[1:])))
-    return keep
+    return {parse_track(part) for part in tracks.split(",")}
 
 
 def duplicate(resolve, new_name, source=None, tracks=None):
@@ -843,12 +891,23 @@ def _restore_markers(tl, markers):
         raise ResolveError(f"Markers LOST, re-add them: {lost}", code="markers_lost")
 
 
+def _busy(tl, track, at, length):
+    """Items of `track` (type, number) that touch the timeline-relative frames [at, at + length)."""
+    start = tl.GetStartFrame() + at
+    return [x for x in tl.GetItemListInTrack(*track) or [] if x.GetStart() < start + length and x.GetEnd() > start]
+
+
 def _require_free(tl, track, at, length):
-    start = tl.GetStartFrame()
-    busy = [x for x in tl.GetItemListInTrack("video", track) or [] if x.GetStart() < start + at + length and x.GetEnd() > start + at]
+    busy = _busy(tl, track, at, length)
     if busy:
-        raise ResolveError(f"video:{track} is not empty between frames {at} and {at + length} ({len(busy)} item(s))",
+        raise ResolveError(f"{track[0]}:{track[1]} is not empty between frames {at} and {at + length} ({len(busy)} item(s))",
                            code="track_occupied", hint="Pick another track or range")
+
+
+def _refuse_drop_frame(tl, what):
+    if str(tl.GetSetting("timelineDropFrameTimecode")) == "1":
+        raise ResolveError(f"{what} does not support drop-frame timelines: the playhead cannot be placed exactly",
+                           code="drop_frame")
 
 
 def insert_native(resolve, name, track=1, at=0, duration=None, kind="fusion-title", text=None):
@@ -861,12 +920,13 @@ def insert_native(resolve, name, track=1, at=0, duration=None, kind="fusion-titl
         raise ResolveError(f"kind must be one of {sorted(_INSERTERS)}")
     tl = current_timeline(resolve)
     move = gate.method([tl], "MoveItems", "timeline insert-title --mode native", gate.V21_1_2)
+    _refuse_drop_frame(tl, "insert-title --mode native")
     while tl.GetTrackCount("video") < track:
         if not tl.AddTrack("video"):
             raise ResolveError(f"AddTrack('video') failed while creating video:{track}")
     start = tl.GetStartFrame()
     length = duration or 150
-    _require_free(tl, track, at, length)
+    _require_free(tl, ("video", track), at, length)
     layout = _layout(tl)
     end = int(max([layout["end"]] + [b for key, row in layout.items() if key != "end" for _, b, _ in row])) - start
     markers, ids = tl.GetMarkers() or {}, _ids(tl)
@@ -931,6 +991,7 @@ def insert_title(resolve, name, track=1, at=0, duration=None, kind="fusion-title
     if kind not in _INSERTERS:
         raise ResolveError(f"kind must be one of {sorted(_INSERTERS)}")
     tl = current_timeline(resolve)
+    _refuse_drop_frame(tl, "insert-title --mode ripple")
     while tl.GetTrackCount("video") < track:
         if not tl.AddTrack("video"):
             raise ResolveError(f"AddTrack('video') failed while creating video:{track}")
@@ -1017,7 +1078,7 @@ def insert_compound(resolve, name, track=1, at=0, duration=None, kind="fusion-ti
     pool = project.GetMediaPool()
     start = target.GetStartFrame()
     length = duration or 150
-    _require_free(target, track, at, length)
+    _require_free(target, ("video", track), at, length)
     layout = _layout(target)
     tag = uuid.uuid4().hex[:6]
     scratch = pool.CreateEmptyTimeline(f"zz_cli_scratch_{tag}")

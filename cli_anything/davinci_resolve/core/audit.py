@@ -4,7 +4,7 @@ import math
 import shutil
 import subprocess
 
-from cli_anything.davinci_resolve.core.timeline import find_timeline
+from cli_anything.davinci_resolve.core.timeline import find_timeline, is_transition, parse_track
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, current_project
 
 SR = 16000
@@ -13,7 +13,7 @@ CONTEXT = 0.3       # seconds read past each edge to see whether the room is qui
 
 
 def _levels(path, start, seconds):
-    """dBFS of every 10 ms window of the source from `start`, `seconds` long (mono 16 kHz through ffmpeg)."""
+    """RMS level in dBFS of every 10 ms window of the source from `start`, `seconds` long (mono 16 kHz through ffmpeg)."""
     ffmpeg = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
     done = subprocess.run([ffmpeg, "-v", "error", "-ss", f"{start:.3f}", "-t", f"{seconds:.3f}", "-i", path,
                            "-vn", "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"], capture_output=True)
@@ -31,27 +31,34 @@ def _levels(path, start, seconds):
 def audit(resolve, timeline, track="audio:1", threshold=-45.0, min_pause=0.5, want_head=0.12, want_tail=0.20):
     """Per clip: seconds of silence at the head and tail (the voice should start ~0.06-0.3 s after the cut and end
     ≥0.12 s before it), whether the cut already sits on voice, pauses inside, and the frames to move head/tail to reach
-    want_head / want_tail (positive = open the cut wider). Source audio is read through ffmpeg: speed changes are flagged."""
-    kind, _, number = track.partition(":")
-    if kind != "audio" or not number.isdigit():
-        raise ResolveError("--track must be audio:N", code="bad_track")
+    want_head / want_tail (positive = open the cut wider). Source audio is read through ffmpeg: speed changes are flagged.
+    A clip that cannot be measured (multicam, compound, offline file) gets a flag and the report goes on."""
+    _, number = parse_track(track, ("audio",))
     tl = find_timeline(current_project(resolve), timeline)
     fps = float(tl.GetSetting("timelineFrameRate"))
     base = tl.GetStartFrame()
     rows = []
-    for n, x in enumerate(tl.GetItemListInTrack("audio", int(number)) or [], 1):
-        if "TransitionType" in (x.GetProperty() or {}):
+    for n, x in enumerate(tl.GetItemListInTrack("audio", number) or [], 1):
+        if is_transition(x):
+            continue
+        row = {"item": n, "name": x.GetName(), "start": x.GetStart() - base, "end": x.GetEnd() - base}
+        media = x.GetMediaPoolItem()
+        path = media.GetClipProperty("File Path") if media else None
+        if not path:
+            rows.append({**row, "flags": ["not measured: no source file (multicam, compound or generator)"]})
             continue
         s0, s1 = x.GetSourceStartTime(), x.GetSourceEndTime()
         duration = (x.GetEnd() - x.GetStart()) / fps
-        path = x.GetMediaPoolItem().GetClipProperty("File Path")
         pre = min(CONTEXT, s0)
-        levels = _levels(path, s0 - pre, pre + (s1 - s0) + CONTEXT)
+        try:
+            levels = _levels(path, s0 - pre, pre + (s1 - s0) + CONTEXT)
+        except ResolveError as err:
+            rows.append({**row, "flags": [f"not measured: {err}"]})
+            continue
         a = round(pre * 100)
         b = a + round((s1 - s0) * 100)
         body = levels[a:b]
         voiced = [i for i, v in enumerate(body) if v > threshold]
-        row = {"item": n, "name": x.GetName(), "start": x.GetStart() - base, "end": x.GetEnd() - base}
         if abs((s1 - s0) - duration) > 0.1:
             row["flags"] = ["speed change: source times differ from the timeline length"]
         if not voiced:

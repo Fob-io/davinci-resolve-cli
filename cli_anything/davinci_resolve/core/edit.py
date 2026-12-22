@@ -6,20 +6,16 @@ import time
 
 from cli_anything.davinci_resolve.core import keys
 from cli_anything.davinci_resolve.core.timeline import (
-    _restore_markers, _restore_marks, _rows, _timecode, find_item, find_timeline,
+    _restore_markers, _restore_marks, _rows, _timecode, backup_timeline, find_item, find_timeline,
+    is_transition as _is_transition, parse_track, restore_hint,
 )
 from cli_anything.davinci_resolve.utils import versions as gate
 from cli_anything.davinci_resolve.utils.resolve_backend import (
     ResolveError, current_project, current_timeline,
 )
 
-BACKUP_DIR = os.path.join("~", ".cli-anything-davinci-resolve", "backups")
 _AUDIO_TRANSITION = "Cross Fade 0 dB"
 _VIDEO_TRANSITION = "Cross Dissolve"
-
-
-def _is_transition(item):
-    return "TransitionType" in (item.GetProperty() or {})
 
 
 def _spans(rows):
@@ -29,16 +25,6 @@ def _spans(rows):
 
 def _spanning(spans, frame):
     return [f"{t}:{n} '{name}'" for (t, n), row in spans.items() for s, e, name in row if s < frame < e]
-
-
-def _backup(resolve, tl, backup=None):
-    """Write a .drt of the timeline (default folder BACKUP_DIR) and return its path; nothing changes if it fails."""
-    path = os.path.abspath(os.path.expanduser(backup or os.path.join(
-        BACKUP_DIR, f"{tl.GetName()}-{time.strftime('%Y%m%d-%H%M%S')}.drt".replace(os.sep, "_"))))
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    if not tl.Export(path, resolve.EXPORT_DRT) or not os.path.exists(path):
-        raise ResolveError(f"Backup to '{path}' failed: nothing was changed", code="backup_failed")
-    return path
 
 
 # ---- ripple cut ----------------------------------------------------------------
@@ -106,8 +92,8 @@ def cut(resolve, start, end, yes=False, backup=None):
                        for s, e, name in row if s < a < e or s < b < e]
     markers = tl.GetMarkers() or {}
 
-    path = _backup(resolve, tl, backup)
-    restore = f"Restore with: timeline import '{path}'"
+    path = backup_timeline(resolve, tl, backup)
+    restore = restore_hint(path)
 
     resolve.OpenPage("edit")
     marks = tl.GetMarkInOut() or {}
@@ -157,9 +143,7 @@ def add_transition(resolve, timeline, track, item, edge="end", duration=None, na
     """
     project = current_project(resolve)
     tl = find_timeline(project, timeline)
-    kind = track.split(":")[0]
-    if kind not in ("video", "audio"):
-        raise ResolveError(f"Transitions go on video or audio tracks, not '{track}'")
+    kind, _ = parse_track(track, ("video", "audio"))
     target = find_item(project, timeline, track, item)
     if _is_transition(target):
         raise ResolveError(f"Item {item} on {track} is a transition: pick the clip next to it")
@@ -220,10 +204,8 @@ def add_transitions_at_cuts(resolve, timeline, track, duration=None, name=None, 
     """The same transition on every cut of a track (clips that touch). Done last cut first so the item
     numbers still to do do not shift; a cut that already has a transition is skipped."""
     tl = find_timeline(current_project(resolve), timeline)
-    kind, _, number = track.partition(":")
-    if kind not in ("video", "audio") or not number.isdigit():
-        raise ResolveError("--track must be video:N or audio:N")
-    items = tl.GetItemListInTrack(kind, int(number)) or []
+    kind, number = parse_track(track, ("video", "audio"))
+    items = tl.GetItemListInTrack(kind, number) or []
     cuts, previous = [], None  # 1-based index of the clip that starts at each cut
     for n, x in enumerate(items, 1):
         if _is_transition(x):
@@ -295,6 +277,10 @@ def _volumes(tl):
             for n in range(1, tl.GetTrackCount("audio") + 1) for x in tl.GetItemListInTrack("audio", n) or []}
 
 
+def _transitions(tl):
+    return sum(_is_transition(x) for (kind, _), row in _rows(tl).items() if kind == "audio" for x in row)
+
+
 def automix(resolve, wait=600, track=None):
     """AI Audio Assistant "Auto Mix" on the current timeline (Control+M), with the delivery standard
     the dialog already shows. It sets the volume of every audio clip, replacing manual ones, and adds
@@ -302,15 +288,15 @@ def automix(resolve, wait=600, track=None):
     and music: later it would rewrite their levels too.
 
     track="audio:N" mixes only that track: the other audio tracks are locked for the run and unlocked after
-    (assumes Auto Mix skips locked tracks: check the result's "clips")."""
+    (assumes Auto Mix skips locked tracks: check the result's "clips"). A .drt of the timeline is written first.
+    If the mix is still running when `wait` ends, those tracks stay locked: unlocking them would let it change them."""
     keys.require_macos("automix")
     tl = current_timeline(resolve)
     only = None
     if track is not None:
-        kind, _, number = track.partition(":")
-        if kind != "audio" or not number.isdigit() or not 1 <= int(number) <= tl.GetTrackCount("audio"):
+        _, only = parse_track(track, ("audio",))
+        if only > tl.GetTrackCount("audio"):
             raise ResolveError(f"--track must be audio:N with N between 1 and {tl.GetTrackCount('audio')}", code="bad_track")
-        only = int(number)
     before = _volumes(tl)
     if only and not any(n == only for n, _, _ in before.values()):
         raise ResolveError(f"{track} has no clips", code="empty_range")
@@ -318,34 +304,46 @@ def automix(resolve, wait=600, track=None):
         raise ResolveError("The current timeline has no audio clips", code="empty_range")
     if _dialogs():
         raise ResolveError("A dialog is already open in Resolve: close it and retry", code="dialog_open")
+    fades = _transitions(tl)
+    path = backup_timeline(resolve, tl)
+    hint = restore_hint(path)
     page = resolve.GetCurrentPage()
     resolve.OpenPage("edit")
     locked = [n for n in range(1, tl.GetTrackCount("audio") + 1)
               if only and n != only and not tl.GetIsTrackLocked("audio", n)]
-    for n in locked:
-        tl.SetTrackLock("audio", n, True)
+    running = False
     try:
+        for n in locked:
+            tl.SetTrackLock("audio", n, True)
+        loose = [f"audio:{n}" for n in locked if not tl.GetIsTrackLocked("audio", n)]
+        if loose:
+            raise ResolveError(f"Could not lock {loose}: Auto Mix would change them too. Nothing was mixed", code="lock_failed")
         _press(_AUTOMIX_KEY)
         if not _wait(_dialogs, 10):
             raise ResolveError("Control+M opened no dialog", code="keys_failed",
                                hint="Control+M must be bound to AI Audio Assistant in Resolve's keyboard shortcuts")
         _press(_RETURN_KEY)
         if not _wait(lambda: not _dialogs(), wait):
-            raise ResolveError(f"Still working or waiting for an answer after {wait} s: look at Resolve", code="timeout")
+            running = True
+            still = f" Still locked: {', '.join(f'audio:{n}' for n in locked)} (then: timeline track-lock audio N --off)." if locked else ""
+            raise ResolveError(f"Still working or waiting for an answer after {wait} s: look at Resolve.{still} {hint}",
+                               code="timeout", hint=hint)
         # the mix can land well after the dialog is gone
         _wait(lambda: _volumes(current_timeline(resolve)) != before and not _dialogs(), min(wait, 60))
     finally:
-        for n in locked:
+        for n in locked if not running else ():
             tl.SetTrackLock("audio", n, False)
     after = _volumes(current_timeline(resolve))
     if page:
         resolve.OpenPage(page)
     changed = [{"track": f"audio:{n}", "name": name, "volume": round(v, 1)}
                for key, (n, name, v) in after.items() if key not in before or before[key][2] != v]
-    result = {"timeline": current_timeline(resolve).GetName(), "changed": len(changed), "clips": changed}
-    if not changed:
-        raise ResolveError("No clip volume changed: Auto Mix did nothing (Resolve not focused, or nothing to mix). "
-                           "Nothing was touched. Try --track audio:1, or a timeline duplicate with fewer tracks",
+    added = _transitions(current_timeline(resolve)) - fades
+    result = {"timeline": current_timeline(resolve).GetName(), "changed": len(changed), "crossfades_added": added,
+              "clips": changed, "backup": path}
+    if not changed and not added:
+        raise ResolveError("No clip volume or crossfade changed: Auto Mix did nothing (Resolve not focused, or nothing to mix). "
+                           "Try --track audio:1, or a timeline duplicate with fewer tracks",
                            code="no_change")
     return result
 
@@ -355,13 +353,11 @@ def copy_mix(resolve, source, target, track="audio:1", offset=0):
     frame (+ offset, timeline-relative). Transitions are not copied: use add-transitions on the target."""
     project = current_project(resolve)
     a, b = find_timeline(project, source), find_timeline(project, target)
-    kind, _, number = track.partition(":")
-    if kind != "audio" or not number.isdigit():
-        raise ResolveError("--track must be audio:N", code="bad_track")
+    _, number = parse_track(track, ("audio",))
 
     def clips(tl):
         base = tl.GetStartFrame()
-        row = tl.GetItemListInTrack("audio", int(number)) or []
+        row = tl.GetItemListInTrack("audio", number) or []
         return {x.GetStart() - base: x for x in row if not _is_transition(x)}
 
     src, dst = clips(a), clips(b)
@@ -393,11 +389,12 @@ def remove_silence(resolve, timeline, track, item, threshold=-25.0, min_frames=N
     """TimelineItem.RippleDeleteSilence on an audio clip: silent parts go, the rest closes up, linked video follows.
 
     A .drt backup comes first. Resolve once deleted the whole clip on one run in about eight, so the
-    track is counted before and after and a vanished clip is reported with the restore command.
+    track is compared before and after: a vanished clip, or a True that changed nothing, is an error.
     """
     if not yes:
         raise ResolveError("remove-silence ripple-deletes parts of the clip and shifts later items. Re-run with --yes to confirm")
-    if not track.startswith("audio:"):
+    kind, number = parse_track(track)
+    if kind != "audio":
         raise ResolveError("remove-silence works on an audio item: pass --track audio:N", code="not_audio")
     if not -100.0 <= threshold <= 10.0:
         raise ResolveError("--threshold must be between -100 and 10 dB", code="bad_threshold")
@@ -408,17 +405,28 @@ def remove_silence(resolve, timeline, track, item, threshold=-25.0, min_frames=N
     options = {"threshold": threshold, "preHead": pre_head, "postTail": post_tail, "crossFadeAudio": crossfade}
     if min_frames is not None:
         options["minimumToStrip"] = min_frames
-    kind, _, number = track.partition(":")
     name = clip.GetName()
-    before = len(tl.GetItemListInTrack(kind, int(number)) or [])
-    path = _backup(resolve, tl, backup)
-    restore = f"Restore with: timeline import '{path}'"
+    touched = {(kind, number)} | {tuple(x.GetTrackTypeAndIndex()) for x in clip.GetLinkedItems() or []}
+    locked = [f"{t}:{n}" for t, n in sorted(touched) if tl.GetIsTrackLocked(t, n)]
+    if locked:
+        raise ResolveError(f"Locked tracks would fall out of sync: {locked}", code="track_locked",
+                           hint="Unlock them (timeline track-lock) and retry")
+
+    def spans():
+        return [(x.GetStart(), x.GetEnd()) for x in tl.GetItemListInTrack(kind, number) or []]
+
+    before = spans()
+    path = backup_timeline(resolve, tl, backup)
+    restore = restore_hint(path)
     if not run(options):
         raise ResolveError(f"RippleDeleteSilence returned False for '{name}' (no silence found, or not an audio clip). {restore}",
                            code="silence_failed", hint=restore)
-    after = tl.GetItemListInTrack(kind, int(number)) or []
-    if len(after) < before:
-        raise ResolveError(f"'{name}' disappeared from {track} ({before} items before, {len(after)} after). {restore}",
+    after = spans()
+    if after == before:
+        raise ResolveError(f"Resolve reported success but nothing changed on {track}: no silence below {threshold:g} dB in '{name}'?",
+                           code="no_change", hint="Try another --threshold or a shorter --min-frames")
+    if len(after) < len(before):
+        raise ResolveError(f"'{name}' disappeared from {track} ({len(before)} items before, {len(after)} after). {restore}",
                            code="clip_vanished", hint=restore)
-    return {"clip": name, "track": track, "items_before": before, "items_after": len(after), "options": options,
+    return {"clip": name, "track": track, "items_before": len(before), "items_after": len(after), "options": options,
             "backup": path}

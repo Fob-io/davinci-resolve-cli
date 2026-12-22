@@ -7,7 +7,7 @@ destination grade and makes no version, hence the skip-graded default and --vers
 import os
 import time
 
-from cli_anything.davinci_resolve.core.timeline import find_item, find_timeline
+from cli_anything.davinci_resolve.core.timeline import find_item, find_timeline, parse_track
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, current_project
 
 
@@ -30,11 +30,6 @@ def nodes(resolve, timeline, track, item, layer=1):
 def _num_nodes(item):
     graph = item.GetNodeGraph(1)
     return (graph.GetNumNodes() or 0) if graph else 0
-
-
-def _split(track):
-    kind, _, no = track.partition(":")
-    return kind, int(no or 1)
 
 
 def _source_name(item):
@@ -67,24 +62,15 @@ def copy_grade(resolve, timeline, src_track, dst_track, src_item=None, dst_items
     """
     project = current_project(resolve)
     tl = find_timeline(project, timeline)
-    src_kind, src_no = _split(src_track)
-    dst_kind, dst_no = _split(dst_track)
-    sources = [i for i in tl.GetItemListInTrack(src_kind, src_no) or [] if i.GetStart() >= src_from]
     if src_item is not None:
-        listed = tl.GetItemListInTrack(src_kind, src_no) or []
-        if not 1 <= src_item <= len(listed):
-            raise ResolveError(f"Track {src_track} has {len(listed)} items, no item {src_item}")
-        fixed = listed[src_item - 1]
+        fixed = find_item(project, timeline, src_track, src_item)
     else:
+        sources = [i for i in tl.GetItemListInTrack(*parse_track(src_track)) or [] if i.GetStart() >= src_from]
         fixed, by_name = None, {}
         for i in sources:
             by_name.setdefault(_source_name(i), i)
-    dests = tl.GetItemListInTrack(dst_kind, dst_no) or []
-    if dst_items:
-        bad = [n for n in dst_items if not 1 <= n <= len(dests)]
-        if bad:
-            raise ResolveError(f"Track {dst_track} has {len(dests)} items, no item {bad}")
-        dests = [dests[n - 1] for n in dst_items]
+    dests = ([find_item(project, timeline, dst_track, n) for n in dst_items] if dst_items
+             else tl.GetItemListInTrack(*parse_track(dst_track)) or [])
     if clip_color:
         dests = [d for d in dests if d.GetClipColor() == clip_color]
     plan = []
@@ -129,18 +115,12 @@ def apply_drx(resolve, timeline, path, track, items, mode=0, overwrite=False):
     """
     if not os.path.isfile(path):
         raise ResolveError(f"DRX file not found: {path}")
-    tl = find_timeline(current_project(resolve), timeline)
-    kind, no = _split(track)
-    listed = tl.GetItemListInTrack(kind, no) or []
-    if not items:
-        chosen = listed
-    else:
-        bad = [n for n in items if not 1 <= n <= len(listed)]
-        if bad:
-            raise ResolveError(f"Track {track} has {len(listed)} items, no item {bad}")
-        chosen = [listed[n - 1] for n in items]
-    skipped = [c.GetName() for c in chosen if _num_nodes(c) > 1 and not overwrite]
-    chosen = [c for c in chosen if c.GetName() not in skipped or overwrite]
+    project = current_project(resolve)
+    listed = ([find_item(project, timeline, track, n) for n in items] if items
+              else find_timeline(project, timeline).GetItemListInTrack(*parse_track(track)) or [])
+    graded = [_num_nodes(c) > 1 and not overwrite for c in listed]  # per item: after a jump cut many share one name
+    skipped = [c.GetName() for c, skip in zip(listed, graded) if skip]
+    chosen = [c for c, skip in zip(listed, graded) if not skip]
 
     def run():
         failed = []

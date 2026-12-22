@@ -2,7 +2,9 @@
 import os
 
 from cli_anything.davinci_resolve.core.media import select_clips
-from cli_anything.davinci_resolve.core.timeline import find_item, find_timeline
+from cli_anything.davinci_resolve.core.timeline import (
+    backup_timeline, find_item, find_timeline, is_transition, parse_track, restore_hint,
+)
 from cli_anything.davinci_resolve.utils import versions
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, current_project
 
@@ -152,9 +154,8 @@ def _clips_of(resolve, timeline, track, item):
     project = current_project(resolve)
     if item is not None:
         return [find_item(project, timeline, track, item)]
-    kind, _, number = track.partition(":")
-    row = find_timeline(project, timeline).GetItemListInTrack(kind, int(number or 1)) or []
-    clips = [x for x in row if "TransitionType" not in (x.GetProperty() or {})]
+    row = find_timeline(project, timeline).GetItemListInTrack(*parse_track(track)) or []
+    clips = [x for x in row if not is_transition(x)]
     if not clips:
         raise ResolveError(f"No items on {track}", code="empty_range")
     return clips
@@ -163,7 +164,7 @@ def _clips_of(resolve, timeline, track, item):
 def flatten_multicam(resolve, timeline, track, item=None, grade="retain"):
     """TimelineItem.FlattenMulticam on one item or all of a track: the multicam item becomes the plain clip of its
     active angle. grade: retain (keep the angle's grade) or copy (copy the multicam item's grade).
-    A linked audio item stays multicam."""
+    A linked audio item stays multicam. A .drt of the timeline is written first: the other angles are gone after."""
     if grade not in ("retain", "copy"):
         raise ResolveError("--grade must be retain or copy", code="bad_grade")
     name, fallback = (("FLATTEN_MULTICAM_RETAIN_GRADE_FROM_ANGLE", 1) if grade == "retain"
@@ -171,16 +172,19 @@ def flatten_multicam(resolve, timeline, track, item=None, grade="retain"):
     mode = getattr(resolve, name, None)
     mode = mode if isinstance(mode, int) else fallback
     clips = _clips_of(resolve, timeline, track, item)
-    run = versions.method(clips[:1], "FlattenMulticam", "timeline flatten-multicam")
+    versions.method(clips[:1], "FlattenMulticam", "timeline flatten-multicam", versions.V21_2)
+    path = backup_timeline(resolve, find_timeline(current_project(resolve), timeline))
     done, failed = [], []
     for clip in clips:
         (done if clip.FlattenMulticam(mode) else failed).append(clip.GetName())
-    if failed and not done:
-        raise ResolveError(f"FlattenMulticam failed on {failed}: not multicam items?", code="flatten_failed")
-    return {"flattened": len(done), "failed": failed, "grade": grade}
+    if failed:
+        raise ResolveError(f"FlattenMulticam failed on {failed}: not multicam items? {len(done)} of {len(clips)} were flattened",
+                           code="partial_failure" if done else "flatten_failed", hint=restore_hint(path) if done else None)
+    return {"flattened": len(done), "grade": grade, "backup": path}
 
 
 _REFRAME_BUSY = ("initializ", "analyz")
+_REFRAME_BAD = ("failed", "cancel")
 
 
 def smart_reframe_batch(resolve, timeline, track, item=None, wait=300, tries=4):
@@ -191,16 +195,16 @@ def smart_reframe_batch(resolve, timeline, track, item=None, wait=300, tries=4):
     import time
     project = current_project(resolve)
     clips = _clips_of(resolve, timeline, track, item)
-    run = versions.method(clips[:1], "SmartReframe", "timeline smart-reframe")
+    versions.method(clips[:1], "SmartReframe", "timeline smart-reframe")
     end = time.monotonic() + wait
 
-    def busy():
-        status = str(project.GetSmartReframeStatus() or "").lower()
-        return any(word in status for word in _REFRAME_BUSY)
-
     def settle():
+        """Wait for the running job; False if it ended as failed or cancelled."""
         time.sleep(0.4)
-        while busy():
+        while True:
+            status = str(project.GetSmartReframeStatus() or "").lower()
+            if not any(word in status for word in _REFRAME_BUSY):
+                return not any(word in status for word in _REFRAME_BAD)
             if time.monotonic() > end:
                 raise ResolveError(f"Smart Reframe still running after {wait} s: look at Resolve", code="timeout")
             time.sleep(1)
@@ -209,15 +213,18 @@ def smart_reframe_batch(resolve, timeline, track, item=None, wait=300, tries=4):
     for clip in clips:
         for _ in range(tries):
             if clip.SmartReframe():
-                settle()
-                done += 1
+                if settle():
+                    done += 1
+                else:
+                    failed.append(clip.GetName())
                 break
             settle()
         else:
             failed.append(clip.GetName())
-    if failed and not done:
-        raise ResolveError(f"SmartReframe failed on {failed}", code="reframe_failed")
-    return {"reframed": done, "failed": failed}
+    if failed:
+        raise ResolveError(f"SmartReframe failed on {failed}; {done} of {len(clips)} done",
+                           code="partial_failure" if done else "reframe_failed")
+    return {"reframed": done}
 
 
 # ---- markers (timeline item or media-pool clip) ------------------------------
@@ -310,7 +317,7 @@ def set_edge(resolve, timeline, track, item, edge, frame, subframe=False, linked
         frame = int(frame)
     elif not subframe:
         raise ResolveError(f"Frame {frame} is fractional: pass --subframe")
-    elif track.startswith("video"):  # Resolve rounds a video edge, moves it anyway and reports success
+    elif parse_track(track)[0] == "video":  # Resolve rounds a video edge, moves it anyway and reports success
         raise ResolveError(f"Video items move by whole frames only; fractional frame {frame} works on audio items")
     start, end = _span(clip)
     if (edge == "start" and frame >= end) or (edge == "end" and frame <= start):
@@ -342,63 +349,85 @@ def decompose(resolve, timeline, track, item, linked=False, yes=False, move_map=
     tl = find_timeline(project, timeline)
     clip = find_item(project, timeline, track, item)
     run = versions.method([clip], "DecomposeInPlace", "item decompose")
+    moves = _check_map(tl, move_map)  # everything that can be refused is refused while the compound is still there
     name, key = clip.GetName(), clip.GetUniqueId()
     before = set(_tracks_of(tl))
     partners = [x for x in (clip.GetLinkedItems() or []) if linked and x.GetUniqueId() != key]
+    path = backup_timeline(resolve, tl)
     ok = run(True) if linked else run()
     after = _tracks_of(tl)
     if key in after:
         raise ResolveError(f"DecomposeInPlace did nothing: '{name}' is still on the timeline (returned {ok!r}). "
                            "Is it a compound clip?")
     # a timeline nested as one clip is a video item plus an audio item: the call may only take one of them
+    left = []
     for partner in partners:
         if partner.GetUniqueId() in after:
+            label = after[partner.GetUniqueId()][0]
             partner.DecomposeInPlace()
             after = _tracks_of(tl)
+            if partner.GetUniqueId() in after:
+                left.append(f"{label} '{partner.GetName()}'")
     added = [{"track": label, "name": x.GetName(), "start": x.GetStart(), "end": x.GetEnd()}
              for uid, (label, row) in after.items() if uid not in before for x in row if x.GetUniqueId() == uid]
     if not added:
-        raise ResolveError(f"'{name}' disappeared but no new item appeared: check the timeline (undo in Resolve)")
-    moved = _move_back(tl, move_map, before, after) if move_map else []
-    return {"decomposed": name, "items": added, **({"moved": moved} if moved else {}),
+        raise ResolveError(f"'{name}' disappeared but no new item appeared: check the timeline (undo in Resolve). {restore_hint(path)}",
+                           hint=restore_hint(path))
+    try:
+        moved = _move_new(tl, moves, before) if moves else []
+    except ResolveError as err:
+        raise ResolveError(f"'{name}' was decomposed, but {err}. {restore_hint(path)}", code=err.code, hint=restore_hint(path))
+    return {"decomposed": name, "items": added, **({"moved": moved} if moved else {}), "backup": path,
+            **({"warning": f"linked items not decomposed: {left}"} if left else {}),
             "note": "Effects and grades set on the compound itself are lost, and every track of the inner timeline "
                     "(B-roll, music) comes in: check the result"}
 
 
-def _parse_map(pairs):
-    """("video:3=video:4", "audio:2=audio:3") -> [(("video", 3), ("video", 4)), ...]; the type must stay the same."""
-    out = []
+def _check_map(tl, pairs):
+    """("video:2=video:3", "video:3=video:4") -> [("video", 3, 4), ("video", 2, 3)]: checked against the timeline and
+    ordered so that a track is emptied before something else moves onto it."""
+    pending = {}
     for pair in pairs:
         src, _, dst = pair.partition("=")
-        try:
-            (k1, n1), (k2, n2) = (tuple(part.split(":")) for part in (src, dst))
-            if k1 != k2 or k1 not in ("video", "audio"):
-                raise ValueError
-            out.append(((k1, int(n1)), (k2, int(n2))))
-        except ValueError:
-            raise ResolveError(f"--move-map takes video:3=video:4 or audio:2=audio:3, got '{pair}'", code="bad_map")
-    return out
+        (kind, a), (other, b) = parse_track(src, ("video", "audio")), parse_track(dst, ("video", "audio"))
+        if kind != other or a == b or (kind, a) in pending:
+            raise ResolveError(f"--move-map takes video:3=video:4 or audio:2=audio:3, each source once, got '{pair}'", code="bad_map")
+        if b > tl.GetTrackCount(kind):
+            raise ResolveError(f"No track {kind}:{b}: add it first (timeline add-track)", code="bad_track")
+        pending[kind, a] = b
+    if pending:
+        versions.method([tl], "MoveItems", "item decompose --move-map", versions.V21_1_2)
+    ordered = []
+    while pending:
+        ready = [(kind, a) for (kind, a), b in pending.items() if (kind, b) not in pending]
+        if not ready:
+            raise ResolveError(f"--move-map goes round in a circle: {list(pairs)}", code="bad_map")
+        ordered += [(kind, a, pending.pop((kind, a))) for kind, a in ready]
+    return ordered
 
 
-def _move_back(tl, move_map, before, after_rows):
-    """After a decompose put the new items on the tracks the map says (same frame, other track), one at a time."""
-    move = versions.method([tl], "MoveItems", "item decompose --move-map")
-    moved = []
-    for (kind, src), (_, dst) in _parse_map(move_map):
-        if dst > tl.GetTrackCount(kind):
-            raise ResolveError(f"No track {kind}:{dst}: add it first (timeline add-track)", code="bad_track")
-        new = [x for x in tl.GetItemListInTrack(kind, src) or [] if x.GetUniqueId() not in before]
-        if not new:
-            moved.append({"warning": f"no new item on {kind}:{src}: nothing moved for {kind}:{src}={kind}:{dst}"})
-            continue
-        for x in sorted(new, key=lambda x: -x.GetStart()):
-            start = x.GetStart()
-            busy = [y for y in tl.GetItemListInTrack(kind, dst) or [] if y.GetStart() < x.GetEnd() and y.GetEnd() > start]
+def _move_new(tl, moves, before):
+    """Put the items a decompose brought in on the mapped tracks (same frame, other track), one at a time. They are
+    listed up front, so an item already moved is never picked up again; transitions follow their clips."""
+    new = {(kind, src): [x for x in tl.GetItemListInTrack(kind, src) or [] if x.GetUniqueId() not in before and not is_transition(x)]
+           for kind, src, _ in moves}
+    leaving = {x.GetUniqueId() for row in new.values() for x in row}
+    for kind, src, dst in moves:
+        for x in new[kind, src]:
+            busy = [y for y in tl.GetItemListInTrack(kind, dst) or [] if y.GetUniqueId() not in leaving
+                    and y.GetStart() < x.GetEnd() and y.GetEnd() > x.GetStart()]
             if busy:
-                raise ResolveError(f"{kind}:{dst} is taken at frame {start:g} by '{busy[0].GetName()}': "
-                                   f"{len(moved)} items already moved", code="would_overwrite")
-            if not move([x], {"startFrame": start, "trackIndex": dst}, False):
-                raise ResolveError(f"MoveItems failed for '{x.GetName()}' ({kind}:{src} -> {dst}); {len(moved)} items already moved")
+                raise ResolveError(f"{kind}:{dst} is taken at frame {x.GetStart():g} by '{busy[0].GetName()}': no item was moved",
+                                   code="would_overwrite")
+    moved = []
+    for kind, src, dst in moves:
+        if not new[kind, src]:
+            moved.append({"warning": f"no new item on {kind}:{src}: nothing moved for {kind}:{src}={kind}:{dst}"})
+        for x in sorted(new[kind, src], key=lambda x: -x.GetStart()):
+            start = x.GetStart()
+            if not tl.MoveItems([x], {"startFrame": start, "trackIndex": dst}, False):
+                raise ResolveError(f"MoveItems failed for '{x.GetName()}' ({kind}:{src} -> {dst}); {len(moved)} items already moved",
+                                   code="move_failed")
             moved.append({"name": x.GetName(), "from": f"{kind}:{src}", "to": f"{kind}:{dst}", "start": start})
     return moved
 
