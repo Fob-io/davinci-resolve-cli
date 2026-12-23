@@ -64,6 +64,21 @@ def _remember(path):
         json.dump({"path": path}, f)
 
 
+def _from_root(pm, name):
+    """'A/B/name' for a project in the current folder (Resolve restarts at the root, so a bare name is not enough)."""
+    parts = []
+    while len(parts) < 20:
+        folder = pm.GetCurrentFolder()
+        if not folder or not isinstance(folder, str):  # "" at the root
+            break
+        parts.insert(0, folder)
+        if not pm.GotoParentFolder():
+            break
+    if parts:
+        _enter_folder(pm, "/".join(parts))
+    return "/".join(parts + [name])
+
+
 def reopen_last(resolve):
     """Open again the project last opened with `project open` (path from the root): after a crash Resolve restarts
     on 'Untitled Project'. The project must have been opened through this CLI once."""
@@ -101,7 +116,6 @@ def open_project(resolve, name):
     import time
 
     pm = project_manager(resolve)
-    remembered = name
     folder, _, name = name.rpartition("/")
     if folder:
         _enter_folder(pm, folder)
@@ -113,7 +127,7 @@ def open_project(resolve, name):
         pm.SaveProject()  # avoid the unsaved-changes dialog no script can dismiss (also for projects in other folders)
     for attempt in range(_LOAD_ATTEMPTS):
         if pm.LoadProject(name) is not None:
-            _remember(remembered)
+            _remember(_from_root(pm, name))
             return {"project": name, "folder": pm.GetCurrentFolder(), "attempts": attempt + 1}
         time.sleep(_LOAD_WAIT)
     raise ResolveError(f"LoadProject('{name}') failed {_LOAD_ATTEMPTS} times", code="load_failed",

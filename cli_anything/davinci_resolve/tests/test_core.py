@@ -1187,6 +1187,39 @@ class TestAddTransitionsAtCuts:
         assert code == 1 and data["error_code"] == "empty_range"
 
 
+class TestReopenLast:
+    def test_bare_name_is_remembered_with_its_folder(self):
+        from cli_anything.davinci_resolve.core import project
+        at = ["Clients", "Ads"]
+        pm = Bridge(GetCurrentFolder=lambda: at[-1] if at else "", GotoParentFolder=lambda: at.pop() is not None,
+                    GotoRootFolder=lambda: at.clear() or True, OpenFolder=lambda n: at.append(n) or True,
+                    GetProjectListInCurrentFolder=lambda: ["Spot"], GetCurrentProject=None,
+                    LoadProject=lambda n: Bridge())
+        project.open_project(bridge(manager=pm), "Spot")
+        assert json.load(open(project._LAST))["path"] == "Clients/Ads/Spot" and at == ["Clients", "Ads"]
+
+
+class TestLockedScreen:
+    def test_no_key_is_sent(self, monkeypatch):
+        from cli_anything.davinci_resolve.core import keys
+        sent = []
+        monkeypatch.setattr(keys, "screen_locked", lambda: True)
+        monkeypatch.setattr(keys, "osascript", lambda *lines: sent.append(lines) or "sent")
+        with pytest.raises(ResolveError, match="screen is locked") as err:
+            keys.press(keys.UNDO_KEY)
+        assert err.value.code == "screen_locked" and sent == []
+
+    def test_automix_stops_before_touching_the_project(self, monkeypatch):
+        from cli_anything.davinci_resolve.core import keys
+        monkeypatch.setattr(keys, "screen_locked", lambda: True)
+        monkeypatch.setattr(keys.sys, "platform", "darwin")
+        tl = EditTimeline([Clip("a", 0, 100, ("audio", 1))])
+        resolve = edit_resolve(tl)
+        code, data = invoke(monkeypatch, resolve, "timeline", "automix")
+        assert code == 1 and data["error_code"] == "screen_locked", data
+        assert not [c for c in tl.log if c[0] != "GetName"], tl.log  # the traffic light reads names
+
+
 class TestFlattenAndReframe:
     def test_flatten_every_item_of_a_track_skipping_transitions(self, monkeypatch):
         got = []
@@ -1196,6 +1229,18 @@ class TestFlattenAndReframe:
         code, data = invoke(monkeypatch, edit_resolve(EditTimeline([a, t, b])), "timeline", "flatten-multicam",
                             "--grade", "copy")
         assert code == 0 and got == [("a", 0), ("b", 0)] and data["flattened"] == 2, data
+
+    def test_flatten_links_video_and_audio_again(self, monkeypatch):
+        partners, linked = [], []
+        audio = Clip("au", 0, 100, ("audio", 1))
+        partners.append(audio)
+        a = Clip("a", 0, 100, linked=partners,
+                 FlattenMulticam=lambda mode: partners.clear() or True)  # Resolve drops the link here
+        tl = EditTimeline([a, audio])
+        tl._methods["SetClipsLinked"] = lambda items, on: linked.append([i.GetUniqueId() for i in items]) or True
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "flatten-multicam")
+        assert code == 0 and linked == [["a", "au"]], (linked, data)
+        assert data["relinked"] == 1 and data["unlinked_at"] == []
 
     def test_smart_reframe_retries_while_a_job_runs(self, monkeypatch):
         from cli_anything.davinci_resolve.core import titem

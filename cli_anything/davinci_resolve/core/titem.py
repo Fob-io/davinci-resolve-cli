@@ -164,7 +164,7 @@ def _clips_of(resolve, timeline, track, item):
 def flatten_multicam(resolve, timeline, track, item=None, grade="retain"):
     """TimelineItem.FlattenMulticam on one item or all of a track: the multicam item becomes the plain clip of its
     active angle. grade: retain (keep the angle's grade) or copy (copy the multicam item's grade).
-    A linked audio item stays multicam. A .drt of the timeline is written first: the other angles are gone after."""
+    A linked audio item stays multicam and is linked to the clip again. A .drt of the timeline is written first: the other angles are gone after."""
     if grade not in ("retain", "copy"):
         raise ResolveError("--grade must be retain or copy", code="bad_grade")
     name, fallback = (("FLATTEN_MULTICAM_RETAIN_GRADE_FROM_ANGLE", 1) if grade == "retain"
@@ -173,14 +173,34 @@ def flatten_multicam(resolve, timeline, track, item=None, grade="retain"):
     mode = mode if isinstance(mode, int) else fallback
     clips = _clips_of(resolve, timeline, track, item)
     versions.method(clips[:1], "FlattenMulticam", "timeline flatten-multicam", versions.V21_2)
-    path = backup_timeline(resolve, find_timeline(current_project(resolve), timeline))
+    tl = find_timeline(current_project(resolve), timeline)
+    links = {c.GetStart(): list(c.GetLinkedItems() or []) for c in clips}  # FlattenMulticam drops them
+    path = backup_timeline(resolve, tl)
     done, failed = [], []
     for clip in clips:
         (done if clip.FlattenMulticam(mode) else failed).append(clip.GetName())
+    relinked, unlinked = _link_again(tl, track, links)
     if failed:
         raise ResolveError(f"FlattenMulticam failed on {failed}: not multicam items? {len(done)} of {len(clips)} were flattened",
                            code="partial_failure" if done else "flatten_failed", hint=restore_hint(path) if done else None)
-    return {"flattened": len(done), "grade": grade, "backup": path}
+    start = tl.GetStartFrame()
+    return {"flattened": len(done), "grade": grade, "backup": path, "relinked": relinked,
+            "unlinked_at": [f - start for f in unlinked]}
+
+
+def _link_again(tl, track, links):
+    """Restore the links recorded as {start frame: linked items} for the clips of a track."""
+    row = {x.GetStart(): x for x in tl.GetItemListInTrack(*parse_track(track)) or []}
+    relinked, unlinked = 0, []
+    for start, partners in links.items():
+        if not partners:
+            continue
+        clip = row.get(start)
+        if clip is not None and tl.SetClipsLinked([clip, *partners], True):
+            relinked += 1
+        else:
+            unlinked.append(start)
+    return relinked, unlinked
 
 
 _REFRAME_BUSY = ("initializ", "analyz")

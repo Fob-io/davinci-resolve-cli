@@ -81,7 +81,7 @@ class Fake:
         return list(self.projects)
 
     def GetCurrentFolder(self):
-        return "Root"
+        return ""  # the root folder
 
     def LoadProject(self, name):
         self.open = self.projects[name]

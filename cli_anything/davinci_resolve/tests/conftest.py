@@ -18,6 +18,13 @@ def _isolated_backups(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _screen_unlocked(monkeypatch):
+    """Keyboard commands must behave the same whether or not the machine running the tests is locked."""
+    from cli_anything.davinci_resolve.core import keys
+    monkeypatch.setattr(keys, "screen_locked", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_turn(request, tmp_path, monkeypatch):
     """Never touch the real turn: own state folder and a made-up session, whoever runs the tests.
 

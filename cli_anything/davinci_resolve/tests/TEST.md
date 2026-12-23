@@ -1,7 +1,7 @@
 # TEST.md — cli-anything-davinci-resolve
 
 ## Plan
-- `test_core.py` (194 unit; project/media/timeline/render guards, `api` catalogue and receivers, bulk clip ops, playhead restore, stills (selection, mkdir, retry, --yes), Fusion (read-back), node graph), playhead restore): fake Resolve object. Project open/new guards (unknown, duplicate, no project, save-only-if-saved), media (missing file, unknown bin), timeline (bad marker color, failed AddMarker, bad track, unknown export format), render (missing dir, unknown preset, empty job id).
+- `test_core.py` (198 unit; project/media/timeline/render guards, `api` catalogue and receivers, bulk clip ops, playhead restore, stills (selection, mkdir, retry, --yes), Fusion (read-back), node graph), playhead restore): fake Resolve object. Project open/new guards (unknown, duplicate, no project, save-only-if-saved), media (missing file, unknown bin), timeline (bad marker color, failed AddMarker, bad track, unknown export format), render (missing dir, unknown preset, empty job id).
 - `test_full_e2e.py` (26 E2E on real Resolve; incl. `api`, bulk clip ops/playhead, and a stills + Fusion + node-graph flow on a scratch project): CLI subprocess via `_resolve_cli`.
   - Workflow "ingest to delivery": new scratch project -> setting round-trip -> nested bins -> timeline -> marker add/list/delete -> .drt export -> ffmpeg test clip -> import -> append -> render queue -> real render -> verify file exists, size, ISO-media magic.
   - They use one project, EMPTIED at start and kept afterwards: `cli_anything_test` in the root folder, or the one named by `RESOLVE_CLI_TEST_PROJECT` ("Folder/Name"). The project, folder and page open before are put back at the end.
@@ -19,7 +19,7 @@ Run: `python -m pytest cli_anything/davinci_resolve/tests/test_core.py cli_anyth
 ## Version gating and Resolve 21.2.1 (unit only)
 `test_core.py` also covers, with a fake that behaves like the scripting bridge (unknown method = None): version detection (list and string forms) at 21.1.1 / 21.2.0 / 21.2.1 / 22.0, command and option gates, the second guard for a missing method, effects gate (21.1.2), the `internal` error path, command path under `python -m`, schema `min_version`, project library / database fallback in both directions, remote workstations, render settings (never sent unless asked), precision trim and its overwrite refusal (linked items included), decompose, lookups by unique id, bin rename, `--skip-empty`, `timeline import`.
 
-Run: `python -m pytest cli_anything/davinci_resolve/tests/test_core.py` (194 passed, no Resolve needed).
+Run: `python -m pytest cli_anything/davinci_resolve/tests/test_core.py` (198 passed, no Resolve needed).
 
 **Not verified at runtime (no Resolve 21.2.1 available):** every 21.2.1 signature and return value; which class owns the remote-rendering and unique-id methods; the Local=Disk / Network=PostgreSQL mapping; whether the old database calls still exist on 21.2.1; frame units of SetStart/SetEnd; `GetClipProperty(None, {"skipEmpty": True})` over the bridge; `setProjectSettings`; `DecomposeInPlace` living on TimelineItem and the compound's unique id disappearing afterwards; the return shape of `GetItemsByUniqueIds` (list and dict handled); whether `GetRenderJobRemoteWorkstation` returns exactly what was set (the read-back is a strict match); whether linked items move to the same frame (the overlap check assumes so, e.g. L-cuts). Nothing was run live on any version. The E2E suite was not run for this change.
 
