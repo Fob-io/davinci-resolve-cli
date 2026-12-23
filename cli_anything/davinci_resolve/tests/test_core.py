@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from cli_anything.davinci_resolve.core import media, project, render, timeline
+from cli_anything.davinci_resolve.core import api, media, project, render, timeline
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError
 
 
@@ -488,7 +488,7 @@ import sys
 
 from click.testing import CliRunner
 
-from cli_anything.davinci_resolve import davinci_resolve_cli as root
+from cli_anything.davinci_resolve import agent, davinci_resolve_cli as root
 from cli_anything.davinci_resolve.core import effects, library, titem
 from cli_anything.davinci_resolve.utils import versions
 
@@ -550,7 +550,7 @@ def with_timeline(tl, version="21.2.1"):
 _ASCII_SHELL_TRANSCRIBE = """
 import sys
 from unittest.mock import MagicMock
-from cli_anything.davinci_resolve import davinci_resolve_cli as root
+from cli_anything.davinci_resolve import agent, davinci_resolve_cli as root
 from cli_anything.davinci_resolve.core import subtitles
 tl = MagicMock()
 tl.GetSetting.return_value = "25"
@@ -1592,3 +1592,267 @@ class TestSilenceLoudnessCompound:
         with pytest.raises(ResolveError, match="not a compound") as err:
             compound.info(resolve, None, "video:1", 1)
         assert err.value.code == "not_compound"
+
+
+# ---- regressions from the pre-release review -----------------------------------
+
+class SubsTimeline(EditTimeline):
+    """A subtitle track rebuilt through an SRT: `appends` says what each AppendToTimeline does (True places it, False nothing)."""
+
+    def __init__(self, subs, appends):
+        super().__init__([Clip("v", 0, 200)] + [Clip(f"s{i}", a, b, ("subtitle", 1), name=t) for i, (a, b, t) in enumerate(subs)])
+        self.appends, self.tracks = list(appends), 1
+        self._methods.update(SetTrackEnable=True, GetStartTimecode="00:00:00:00",
+                             GetTrackCount=lambda kind: 1 if kind in ("video", "subtitle") else 0)
+        self.pool = Bridge(ImportMedia=lambda paths: [paths[0]], AppendToTimeline=self.append)
+        self.saves = []
+        project = Bridge(GetCurrentTimeline=self, GetTimelineCount=0, GetMediaPool=self.pool)
+        self.resolve = bridge(manager=Bridge(GetCurrentProject=project, SaveProject=lambda: self.saves.append(1) or True))
+
+    def append(self, items):
+        if not self.appends.pop(0):
+            return None
+        blocks = open(items[0], encoding="utf-8").read().strip().split("\n\n")
+        for n, block in enumerate(b for b in blocks if b):
+            _, times, text = block.split("\n", 2)
+            a, b = (round(sum(x * k for x, k in zip(map(float, t.replace(",", ".").split(":")), (3600, 60, 1))) * 25)
+                    for t in times.split(" --> "))
+            self.clips.append(Clip(f"n{len(self.clips)}", a, b, ("subtitle", 1), name=text))
+        return [True]
+
+    def subs(self):
+        return [(c.pos[0], c.pos[1], c.GetName()) for c in self._GetItemListInTrack("subtitle", 1)]
+
+
+class TestSubsApplyRollback:
+    OLD = [(0, 25, "uno"), (25, 50, "due")]
+
+    def run(self, monkeypatch, tmp_path, appends):
+        monkeypatch.setattr("time.sleep", lambda s: None)
+        tl = SubsTimeline(self.OLD, appends)
+        plan = tmp_path / "plan.json"
+        plan.write_text(json.dumps({"timeline": "T", "confirmed": True, "replace": True,
+                                    "ranges": [[0, 50, [["uno due", 2]]]], "ext_words": [["uno", 0, 20], ["due", 25, 45]]}))
+        code, data = invoke(monkeypatch, tl.resolve, "subs", "apply", str(plan))
+        return code, data, tl
+
+    def test_success_is_saved(self, monkeypatch, tmp_path):
+        code, data, tl = self.run(monkeypatch, tmp_path, [True])
+        assert code == 0 and data["ok"] and tl.subs() == [(0, 50, "uno due")] and tl.saves == [1], data
+
+    def test_silent_append_puts_the_old_ones_back(self, monkeypatch, tmp_path):
+        code, data, tl = self.run(monkeypatch, tmp_path, [False, True])
+        assert code == 1 and data["error_code"] == "apply_failed" and tl.subs() == self.OLD and not tl.saves
+
+    def test_failed_rollback_saves_nothing_and_names_the_backup(self, monkeypatch, tmp_path):
+        code, data, tl = self.run(monkeypatch, tmp_path, [False, False])
+        assert code == 1 and data["error_code"] == "rollback_failed" and not tl.saves
+        assert "-backup.srt" in data["error"]
+
+
+class TestWatchdogScope:
+    def test_multi_step_commands_are_never_cut_short(self):
+        from cli_anything.davinci_resolve.utils.watchdog import NO_TIMEOUT, seconds_for
+        known = {path for path, _ in agent._walk(root.cli)}
+        assert NO_TIMEOUT <= known, NO_TIMEOUT - known  # a renamed command must not silently get the guard back
+        for command in ("timeline automix", "timeline cut", "timeline insert-gap", "subs apply", "item decompose"):
+            assert seconds_for(command, 120) == 0
+        assert seconds_for("timeline items", 120) == 120 and seconds_for("project reopen-last", 120) == 360
+
+
+class TestDatabaseSwitchSaves:
+    def switch(self, name, saved=True, timelines=0):
+        project = Bridge(GetName=name, GetTimelineCount=timelines)
+        manager = Bridge(GetCurrentDatabase=OLD_DB, GetDatabaseList=[OLD_DB], SetCurrentDatabase=True,
+                         GetCurrentProject=project, SaveProject=saved)
+        return manager, lambda: library.database_use(Bridge(GetProjectManager=manager), "Local Database")
+
+    def test_saves_before_switching(self):
+        manager, go = self.switch("Job")
+        go()
+        names = [n for n, _ in manager.log]
+        assert names.index("SaveProject") < names.index("SetCurrentDatabase")
+
+    @pytest.mark.parametrize("args,code", [(("Job", False), "save_failed"), (("Untitled Project", True, 2), "unsaved_project")])
+    def test_refuses_to_lose_work(self, args, code):
+        manager, go = self.switch(*args)
+        with pytest.raises(ResolveError) as e:
+            go()
+        assert e.value.code == code and "SetCurrentDatabase" not in [n for n, _ in manager.log]
+
+    def test_listed_as_mutating(self):
+        assert "project use-database" not in agent.READ_ONLY and "api call" not in agent.READ_ONLY
+
+
+class TestDecomposeMapChecks:
+    def setup_tl(self, inner=()):
+        clips = []
+
+        def decompose(*a):
+            clips.remove(comp)
+            clips.extend(inner)
+            return True
+
+        comp = Clip("c", 0, 100, ("video", 1), DecomposeInPlace=decompose)
+        clips.extend([comp, Clip("far", 900, 950, ("video", 4))])
+        tl = EditTimeline(clips)
+        tl.clips = clips
+
+        def move(items, options, linked):
+            for x in items:
+                x.track = (x.track[0], options["trackIndex"])
+            return True
+
+        tl._methods["MoveItems"] = move
+        return tl, comp
+
+    @pytest.mark.parametrize("pairs", [["video:3=audio:3"], ["video:2=video:9"], ["video:2=video:3", "video:3=video:2"], ["x=y"]])
+    def test_bad_map_leaves_the_compound(self, monkeypatch, pairs):
+        tl, comp = self.setup_tl()
+        code, data = invoke(monkeypatch, edit_resolve(tl), "item", "decompose", "--item", "1", "--yes",
+                            *[a for p in pairs for a in ("--move-map", p)])
+        assert code == 1 and data["error_code"] in ("bad_map", "bad_track") and comp in tl.clips, data
+
+    def test_chained_map_moves_each_item_once(self, monkeypatch):
+        two, three = Clip("two", 0, 50, ("video", 2)), Clip("three", 0, 50, ("video", 3))
+        tl, _ = self.setup_tl([two, three])
+        code, data = invoke(monkeypatch, edit_resolve(tl), "item", "decompose", "--item", "1", "--yes",
+                            "--move-map", "video:2=video:3", "--move-map", "video:3=video:4")
+        assert code == 0 and (two.track, three.track) == (("video", 3), ("video", 4)), data
+
+
+class TestInsertGapSafety(TestInsertGap):
+    def go(self, monkeypatch, tl, *extra):
+        return invoke(monkeypatch, edit_resolve(tl), "timeline", "insert-gap", "--at", "100", "--frames", "30", "--yes", *extra)
+
+    def test_unknown_excluded_track_is_refused(self, monkeypatch):
+        tl, clips = self.timeline()
+        code, data = self.go(monkeypatch, tl, "--exclude", "audio:9")
+        assert code == 1 and data["error_code"] == "bad_track" and "MoveItems" not in [n for n, _ in tl.log]
+
+    def test_backup_first_and_a_lost_crossfade_does_not_stop_it(self, monkeypatch, tmp_path):
+        tl, clips = self.timeline()
+        move = tl._methods["MoveItems"]
+
+        def drops_fade(items, options, linked):
+            assert (tmp_path / "b.drt").exists()
+            tl.clips[:] = [c for c in tl.clips if c.GetUniqueId() != "fade"]
+            return move(items, options, linked)
+
+        tl._methods["MoveItems"] = drops_fade
+        code, data = self.go(monkeypatch, tl, "--exclude", "audio:3", "--backup", str(tmp_path / "b.drt"))
+        assert code == 0 and data["moved"] == 4 and "crossfades" in data["warning"] and data["backup"] == str(tmp_path / "b.drt")
+
+
+class TestApiDestructive:
+    @pytest.mark.parametrize("symbol", ["TimelineItem.DecomposeInPlace", "TimelineItem.RippleDeleteSilence", "TimelineItem.FlattenMulticam",
+                                        "MediaPoolItem.ReplaceClip", "ProjectManager.LoadProject", "Timeline.DeleteClips"])
+    def test_needs_yes(self, monkeypatch, symbol):
+        monkeypatch.setattr(api, "catalogue", lambda: {symbol.split(".")[0]: {symbol.split(".")[1]: {"params": "", "returns": "", "doc": ""}}})
+        with pytest.raises(ResolveError, match="--yes"):
+            api.call(None, symbol, [], {})
+        assert api.describe(symbol)["destructive"]
+
+
+class TestNativeTitleRollback:
+    def test_failed_insert_deletes_no_subtitle(self, monkeypatch):
+        monkeypatch.setattr("time.sleep", lambda s: None)
+        tl = EditTimeline([Clip("a", 0, 100), Clip("s1", 0, 40, ("subtitle", 1)), Clip("s2", 40, 90, ("subtitle", 1))])
+        tl._methods.update(InsertFusionTitleIntoTimeline=lambda name: None, MoveItems=True, GetCurrentTimecode="00:00:00:00")
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "insert-title", "Nope", "--at", "100", "--duration", "50")
+        assert code == 1 and data["error_code"] == "insert_failed"
+        assert {c.GetUniqueId() for c in tl.clips} == {"a", "s1", "s2"} and "DeleteClips" not in [n for n, _ in tl.log]
+
+    def test_failed_move_removes_only_the_new_item(self, monkeypatch):
+        tl = EditTimeline([Clip("a", 0, 100), Clip("s1", 0, 40, ("subtitle", 1))])
+
+        def insert(name):
+            tl.clips.append(Clip("new", 100, 150))
+            return tl.clips[-1]
+
+        tl._methods.update(InsertFusionTitleIntoTimeline=insert, MoveItems=False, GetCurrentTimecode="00:00:00:00")
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "insert-title", "Text+", "--at", "200", "--duration", "50")
+        assert code == 1 and data["error_code"] == "move_failed" and "removed again" in data["error"]
+        assert {c.GetUniqueId() for c in tl.clips} == {"a", "s1"}
+
+
+class TestUsageContract:
+    def usage(self, *args):
+        out = CliRunner().invoke(root.cli, list(args), obj={})
+        return out
+
+    @pytest.mark.parametrize("args", [
+        ("timeline", "cut", "--from", "1"), ("nosuch",), ("item", "speed", "--item", "1", "--set", "{bad"),
+        ("api", "call", "Timeline.GetName", "--args", "[")])
+    def test_json_and_exit_1(self, args):
+        out = self.usage("--json", *args)
+        assert out.exit_code == 1 and json.loads(out.stdout)["error_code"] == "usage"
+
+    def test_text_mode_and_misplaced_json(self):
+        out = self.usage("timeline", "cut")
+        assert out.exit_code == 1 and "error: " in out.output and "Traceback" not in out.output
+        assert "right after" in json.loads(self.usage("timeline", "list", "--json").stdout)["hint"]
+
+    def test_bad_plan(self, tmp_path):
+        for text in ("{", "[1]", "{}"):
+            (tmp_path / "p.json").write_text(text)
+            assert json.loads(self.usage("--json", "subs", "apply", str(tmp_path / "p.json")).stdout)["error_code"] == "usage"
+
+    def test_every_command_has_help(self):
+        assert [p for p, c in agent._walk(root.cli) if not (c.help or "").strip()] == []
+
+    def test_control_characters_never_reach_the_terminal(self, monkeypatch, capsys):
+        root._pretty([{"name": "a\x1b]0;x\x07b", "tracks": [{"n": "\x9b31m"}]}, "\x1b[2J"])
+        out = capsys.readouterr().out
+        assert not any(ord(c) < 32 and c != "\n" or 127 <= ord(c) < 160 for c in out) and "\\x1b" in out
+
+
+class TestTrackAndItemSyntax:
+    @pytest.mark.parametrize("args", [["--track", "audio:2"], ["--track", "A2"], ["--type", "audio", "--track", "2"]])
+    def test_items_track(self, monkeypatch, args):
+        tl = EditTimeline([Clip("v", 0, 10), Clip("m", 5, 10, ("audio", 2), GetMediaPoolItem=None, GetFusionCompCount=0)])
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "items", *args)
+        assert code == 0 and [(r["name"], r["rel_start"]) for r in data] == [("m", 5)], data
+
+    @pytest.mark.parametrize("args", [["--type", "video", "--track", "audio:1"], ["--track", "video:x"], ["--track", "video:0"]])
+    def test_items_bad_track(self, monkeypatch, args):
+        code, data = invoke(monkeypatch, edit_resolve(EditTimeline([Clip("v", 0, 10)])), "timeline", "items", *args)
+        assert code == 1 and data["error_code"] == "bad_track"
+
+    def test_delete_by_frame(self, monkeypatch):
+        tl = EditTimeline([Clip("a", 0, 10), Clip("b", 10, 20)])
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "delete-clips", "--track", "V1", "--item", "@12", "--yes")
+        assert code == 0 and [c.GetUniqueId() for c in tl.clips] == ["a"], data
+
+    def test_cut_through_a_transition_says_how_to_delete_it(self, monkeypatch):
+        tl = EditTimeline([Clip("a", 0, 100), Clip("x", 90, 110, kind="Cross Dissolve"), Clip("b", 100, 200)])
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "cut", "--from", "95", "--to", "120", "--yes")
+        assert code == 1 and "timeline delete-clips --track video:1 --item 2 --yes" in data["hint"]
+
+    def test_move_before_the_timeline_start_moves_nothing(self, monkeypatch):
+        tl = EditTimeline([Clip("a", 100, 110)])
+        tl._methods.update(MoveItems=True, GetStartFrame=100)
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "move-items", "--item", "1", "--to", "20")
+        assert code == 1 and data["error_code"] == "bad_range" and "MoveItems" not in [n for n, _ in tl.log]
+
+
+def test_a_module_in_the_current_folder_is_not_loaded(tmp_path):
+    from cli_anything.davinci_resolve.core.subtitles import NO_CWD
+    (tmp_path / "json.py").write_text("raise SystemExit('planted module was run')")
+    out = subprocess.run([sys.executable, "-c", NO_CWD + "import json; print(json.dumps(1))"], cwd=tmp_path, capture_output=True, text=True)
+    assert out.stdout.strip() == "1", out.stderr
+
+
+def test_drx_skips_by_item_not_by_name(monkeypatch, tmp_path):
+    drx = tmp_path / "g.drx"
+    drx.write_text("x")
+    applied = []
+
+    def shot(uid, nodes):
+        return Clip(uid, 0, 10, name="A.mov", GetNodeGraph=lambda *a: Bridge(
+            GetNumNodes=nodes, ApplyGradeFromDRX=lambda *b: applied.append(uid) or True))
+
+    resolve = edit_resolve(EditTimeline([shot("graded", 3), shot("plain", 1)]))
+    resolve._methods["GetCurrentPage"] = "color"
+    code, data = invoke(monkeypatch, resolve, "color", "apply-drx", str(drx), "--track", "video:1")
+    assert code == 0 and applied == ["plain"], data
