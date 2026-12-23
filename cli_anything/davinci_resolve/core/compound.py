@@ -39,7 +39,7 @@ def marker_add(resolve, timeline, track, item, frame, color, name, note="", dura
     c = _compound(resolve, timeline, track, item)
     if frame in (c.GetMarkers() or {}):
         raise ResolveError(f"There is already a marker at frame {frame}", code="marker_exists")
-    if not c.AddMarker(frame, color, name, note, duration, custom_data or ""):
+    if not c.AddMarker(frame, color, name or "Marker", note, duration, custom_data or ""):
         raise ResolveError(f"AddMarker at frame {frame} failed (frame outside the compound, or bad color '{color}')")
     return {"markers": c.GetMarkers() or {}}
 

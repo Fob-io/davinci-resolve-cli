@@ -597,7 +597,7 @@ class TestMarkerGaps:
     def test_add_custom_data(self, monkeypatch):
         tl, resolve = self.timeline()
         assert invoke(monkeypatch, resolve, "marker", "add", "3", "--custom-data", "vimeo-review:9")[0] == 0
-        assert tl.log[-1] == ("AddMarker", (3, "Blue", "", "", 1, "vimeo-review:9"))
+        assert tl.log[-1] == ("AddMarker", (3, "Blue", "Marker", "", 1, "vimeo-review:9"))
 
     def test_set_color_keeps_everything(self, monkeypatch):
         tl, resolve = self.timeline()
@@ -1197,6 +1197,15 @@ class TestReopenLast:
                     LoadProject=lambda n: Bridge())
         project.open_project(bridge(manager=pm), "Spot")
         assert json.load(open(project._LAST))["path"] == "Clients/Ads/Spot" and at == ["Clients", "Ads"]
+
+
+class TestUnnamedMarker:
+    def test_gets_a_name_resolve_accepts(self, monkeypatch):
+        added = []
+        tl = EditTimeline([Clip("a", 0, 100)])
+        tl._methods["AddMarker"] = lambda *args: added.append(args) or bool(args[2])
+        code, data = invoke(monkeypatch, edit_resolve(tl), "marker", "add", "10")
+        assert code == 0 and added[0][2] == "Marker", (added, data)
 
 
 class TestLockedScreen:

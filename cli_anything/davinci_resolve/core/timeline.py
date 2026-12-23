@@ -425,6 +425,7 @@ def add_marker(resolve, frame, color, name, note="", duration=1, shift=False, cu
     """With `shift`, an occupied frame moves the marker to the next free one instead of failing."""
     if color not in MARKER_COLORS:
         raise ResolveError(f"Invalid color '{color}'. Valid: {list(MARKER_COLORS)}")
+    name = name or "Marker"  # Resolve 21.2.2 refuses a marker without a name
     tl = current_timeline(resolve)
     if shift:
         taken = tl.GetMarkers() or {}

@@ -261,7 +261,7 @@ def list_markers(resolve, timeline, track, item, clip=None):
 
 def add_marker(resolve, timeline, track, item, clip, frame, color, name, note="", duration=1, custom=None):
     holder = _holder(resolve, timeline, track, item, clip)
-    args = (frame, color, name, note, duration) + ((custom,) if custom else ())
+    args = (frame, color, name or "Marker", note, duration) + ((custom,) if custom else ())
     _ok(holder.AddMarker(*args), f"AddMarker(frame {frame}; occupied or bad color?)")
     return list_markers(resolve, timeline, track, item, clip)
 
