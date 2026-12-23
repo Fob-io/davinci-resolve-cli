@@ -1,7 +1,7 @@
 # TEST.md — cli-anything-davinci-resolve
 
 ## Plan
-- `test_core.py` (200 unit; project/media/timeline/render guards, `api` catalogue and receivers, bulk clip ops, playhead restore, stills (selection, mkdir, retry, --yes), Fusion (read-back), node graph), playhead restore): fake Resolve object. Project open/new guards (unknown, duplicate, no project, save-only-if-saved), media (missing file, unknown bin), timeline (bad marker color, failed AddMarker, bad track, unknown export format), render (missing dir, unknown preset, empty job id).
+- `test_core.py` (201 unit; project/media/timeline/render guards, `api` catalogue and receivers, bulk clip ops, playhead restore, stills (selection, mkdir, retry, --yes), Fusion (read-back), node graph), playhead restore): fake Resolve object. Project open/new guards (unknown, duplicate, no project, save-only-if-saved), media (missing file, unknown bin), timeline (bad marker color, failed AddMarker, bad track, unknown export format), render (missing dir, unknown preset, empty job id).
 - `test_full_e2e.py` (26 E2E on real Resolve; incl. `api`, bulk clip ops/playhead, and a stills + Fusion + node-graph flow on a scratch project): CLI subprocess via `_resolve_cli`.
   - Workflow "ingest to delivery": new scratch project -> setting round-trip -> nested bins -> timeline -> marker add/list/delete -> .drt export -> ffmpeg test clip -> import -> append -> render queue -> real render -> verify file exists, size, ISO-media magic.
   - They use one project, EMPTIED at start and kept afterwards: `cli_anything_test` in the root folder, or the one named by `RESOLVE_CLI_TEST_PROJECT` ("Folder/Name"). The project, folder and page open before are put back at the end.
@@ -21,7 +21,7 @@ Checked by hand on Resolve 21.2.2 (2026-12-23), two made-up session ids on a scr
 ## Version gating and Resolve 21.2.1 (unit only)
 `test_core.py` also covers, with a fake that behaves like the scripting bridge (unknown method = None): version detection (list and string forms) at 21.1.1 / 21.2.0 / 21.2.1 / 22.0, command and option gates, the second guard for a missing method, effects gate (21.1.2), the `internal` error path, command path under `python -m`, schema `min_version`, project library / database fallback in both directions, remote workstations, render settings (never sent unless asked), precision trim and its overwrite refusal (linked items included), decompose, lookups by unique id, bin rename, `--skip-empty`, `timeline import`.
 
-Run: `python -m pytest cli_anything/davinci_resolve/tests/test_core.py` (200 passed, no Resolve needed).
+Run: `python -m pytest cli_anything/davinci_resolve/tests/test_core.py` (201 passed, no Resolve needed).
 
 **Not verified at runtime (no Resolve 21.2.1 available):** every 21.2.1 signature and return value; which class owns the remote-rendering and unique-id methods; the Local=Disk / Network=PostgreSQL mapping; whether the old database calls still exist on 21.2.1; frame units of SetStart/SetEnd; `GetClipProperty(None, {"skipEmpty": True})` over the bridge; `setProjectSettings`; `DecomposeInPlace` living on TimelineItem and the compound's unique id disappearing afterwards; the return shape of `GetItemsByUniqueIds` (list and dict handled); whether `GetRenderJobRemoteWorkstation` returns exactly what was set (the read-back is a strict match); whether linked items move to the same frame (the overlap check assumes so, e.g. L-cuts). Nothing was run live on any version.
 
@@ -53,7 +53,7 @@ Artifacts of an earlier release: `.drt` 17,155 bytes; render `rendered.mov` 410,
 | `marker add` | without `--name` always failed: Resolve refuses empty marker names (fixed) |
 
 ## Coverage notes / gaps
-- `timeline automix` (live, screen unlocked): about 75 s on a 25-minute timeline; it moves clips to new "... Copy" tracks, renumbers the tracks and overwrites SFX and ambience levels; one `keys undo` takes the whole mix back, tracks included. `--track audio:N` changes only that track (about 15 s); tracks locked for it are unlocked by name, a lock set by hand stays. After `--track`, the top of the undo stack is the unlock entries, not the mix.
+- `timeline automix` (live, screen unlocked): about 75 s on a 2-minute timeline (3000 frames); it moves clips to new "... Copy" tracks, renumbers the tracks and overwrites SFX and ambience levels; one `keys undo` takes the whole mix back, tracks included. `--track audio:N` changes only that track (about 15 s); tracks locked for it are unlocked by name, a lock set by hand stays. After `--track`, the top of the undo stack is the unlock entries, not the mix.
 - `keys undo|redo`: tried live, both work.
 - Not run on real Resolve: cloud projects, the REPL loop.
 - Fixes found by E2E: `project new` must save (else not listed); render needs non-empty timeline (added `timeline append`).

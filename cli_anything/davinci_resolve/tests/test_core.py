@@ -1550,6 +1550,13 @@ class TestAutomix:
         code, data, keys, tl = self.run(monkeypatch, [0, 1, 1, 0, 0], ["--track", "audio:1"], extra=[other])
         assert code == 0 and tl.locked == set(), data
 
+    def test_a_clip_that_only_changes_track_is_not_a_change(self, monkeypatch):
+        rows = iter([[(1, "v", 0, 0.0)], [(2, "v", 0, 0.0)], [(2, "v", 0, 0.0)]])
+        from cli_anything.davinci_resolve.core import edit
+        monkeypatch.setattr(edit, "_volumes", lambda tl: next(rows, [(2, "v", 0, 0.0)]))
+        code, data, keys, _ = self.run(monkeypatch, [0, 1, 1, 0, 0])
+        assert code == 1 and data["error_code"] == "no_change", data
+
     def test_unlocks_by_name_when_auto_mix_renumbers_tracks(self):
         from cli_anything.davinci_resolve.core import edit
         tracks = [["Dialogue 1 Copy", False], ["Dialogue 1", False], ["Music", True], ["SFX", True]]

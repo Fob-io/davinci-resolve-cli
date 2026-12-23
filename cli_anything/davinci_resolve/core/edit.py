@@ -280,8 +280,13 @@ _osascript, _dialogs, _press, _wait = keys.osascript, keys.dialogs, keys.press, 
 
 
 def _volumes(tl):
-    return {x.GetUniqueId(): (n, x.GetName(), x.GetProperty("AudioVolume") or 0.0)
-            for n in range(1, tl.GetTrackCount("audio") + 1) for x in tl.GetItemListInTrack("audio", n) or []}
+    return [(n, x.GetName(), x.GetStart(), x.GetProperty("AudioVolume") or 0.0)
+            for n in range(1, tl.GetTrackCount("audio") + 1) for x in tl.GetItemListInTrack("audio", n) or []]
+
+
+def _levels(rows):
+    # no track number and no item id: both change when Auto Mix moves a clip to a "... Copy" track
+    return Counter(row[1:] for row in rows)
 
 
 def _transitions(tl):
@@ -318,7 +323,7 @@ def automix(resolve, wait=600, track=None):
         if only > tl.GetTrackCount("audio"):
             raise ResolveError(f"--track must be audio:N with N between 1 and {tl.GetTrackCount('audio')}", code="bad_track")
     before = _volumes(tl)
-    if only and not any(n == only for n, _, _ in before.values()):
+    if only and not any(n == only for n, *_ in before):
         raise ResolveError(f"{track} has no clips", code="empty_range")
     if not before:
         raise ResolveError("The current timeline has no audio clips", code="empty_range")
@@ -352,15 +357,19 @@ def automix(resolve, wait=600, track=None):
             raise ResolveError(f"Still working or waiting for an answer after {wait} s: look at Resolve.{still} {hint}",
                                code="timeout", hint=hint)
         # the mix can land well after the dialog is gone
-        _wait(lambda: _volumes(current_timeline(resolve)) != before and not _dialogs(), min(wait, 60))
+        _wait(lambda: _levels(_volumes(current_timeline(resolve))) != _levels(before) and not _dialogs(), min(wait, 60))
     finally:
         if locked and not running:
             _unlock_audio(current_timeline(resolve), kept)
     after = _volumes(current_timeline(resolve))
     if page:
         resolve.OpenPage(page)
-    changed = [{"track": f"audio:{n}", "name": name, "volume": round(v, 1)}
-               for key, (n, name, v) in after.items() if key not in before or before[key][2] != v]
+    unmatched, changed = _levels(before), []
+    for n, name, start, v in after:
+        if unmatched[name, start, v] > 0:
+            unmatched[name, start, v] -= 1
+        else:
+            changed.append({"track": f"audio:{n}", "name": name, "volume": round(v, 1)})
     added = _transitions(current_timeline(resolve)) - fades
     result = {"timeline": current_timeline(resolve).GetName(), "changed": len(changed), "crossfades_added": added,
               "clips": changed, "backup": path}
