@@ -1960,3 +1960,13 @@ def test_drx_skips_by_item_not_by_name(monkeypatch, tmp_path):
     resolve._methods["GetCurrentPage"] = "color"
     code, data = invoke(monkeypatch, resolve, "color", "apply-drx", str(drx), "--track", "video:1")
     assert code == 0 and applied == ["plain"], data
+
+
+def test_skill_command_list_matches_the_cli():
+    """skills/SKILL.md is what agents read: rerun scripts/gen_commands.py after changing a command."""
+    import runpy
+    from pathlib import Path
+
+    gen = runpy.run_path(str(Path(__file__).resolve().parents[3] / "scripts" / "gen_commands.py"))
+    text = gen["SKILL"].read_text()
+    assert gen["render"](text) == text
