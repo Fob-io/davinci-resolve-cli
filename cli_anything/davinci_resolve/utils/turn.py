@@ -211,7 +211,7 @@ def _ago(seconds):
     return f"{seconds} s" if seconds < 90 else f"{seconds // 60} min"
 
 
-_HINT = f"Wait with: {PROG} turn wait (reading commands work meanwhile)"
+_HINT = f"Join the line with: {PROG} turn wait --task '...' (reading commands work meanwhile)"
 
 
 def _claim(state, me):
@@ -229,8 +229,9 @@ def _claim(state, me):
             raise ResolveError(f"Resolve is reserved for '{queue[0].get('title')}', next in line",
                                code="resolve_busy", hint=_HINT)
         state["since"] = now
-        if state.get("task_of") != me["holder"]:  # a turn that expired and comes back keeps its label
-            state["task"], state["task_of"] = None, me["holder"]
+        queued = next((w.get("task") for w in queue if w.get("holder") == me["holder"]), None)
+        if queued or state.get("task_of") != me["holder"]:  # a turn that expired and comes back keeps its label
+            state["task"], state["task_of"] = queued, me["holder"]
     state.update(me)
     state["last_used"] = now
     state["waiting"] = [w for w in state["waiting"] if w.get("holder") != me["holder"]]
@@ -403,12 +404,19 @@ def waiting_for_me():
             if not state["waiting"] or state.get("holder") != identity()["holder"]:
                 return []
             now = time.time()
-            return [{"title": w.get("title"), "waiting_for": _ago(now - w.get("since", now))} for w in state["waiting"]]
+            return [{"title": w["title"], "task": w["task"], "waiting_for": w["waiting_for"]} for w in _line(state, now)]
     except OSError:
         return []
 
 
 # ---- the `turn` commands ---------------------------------------------------------------
+def _line(state, now):
+    """The queue as shown to everybody."""
+    return [{"position": i, "ticket": w.get("ticket"), "title": w.get("title"), "agent": w.get("agent"),
+             "task": w.get("task"), "waiting_for": _ago(now - w.get("since", now))}
+            for i, w in enumerate(state["waiting"], 1)]
+
+
 def status():
     if not enabled():
         return {"enabled": False, "note": "RESOLVE_CLI_TURN=off or no flock on this system: nothing is blocked"}
@@ -418,9 +426,7 @@ def status():
         holder = state.get("holder")
         now = time.time()
         out = {"enabled": True, "free": not holder and not running, "yours": holder == me["holder"],
-               "command_running": running, "holder": None,
-               "waiting": [{"title": w.get("title"), "agent": w.get("agent"), "waiting_for": _ago(now - w.get("since", now))}
-                           for w in state["waiting"]],
+               "command_running": running, "holder": None, "waiting": _line(state, now),
                "you": {"title": me["title"], "agent": me["agent"]}}
         if holder:
             reference = state["refs"].get(holder) or {}
@@ -433,6 +439,38 @@ def status():
                 "timeline": (reference.get("timeline") or {}).get("name"),
             }
     return out
+
+
+def _clean(value):
+    """Titles and tasks come from other sessions: no control characters on the user's terminal."""
+    return "".join(c for c in str(value) if c.isprintable())
+
+
+def render(data):
+    """status() as the screen `turn watch` shows."""
+    lines = ["GREEN ROOM - DaVinci Resolve", ""]
+    if not data["enabled"]:
+        return "\n".join(lines + [data["note"]])
+    holder, line = data["holder"], data["waiting"]
+    if holder:
+        lines.append(f"\U0001F534 {_clean(holder['title'])}")
+        if holder["task"]:
+            lines.append(f"   {_clean(holder['task'])}")
+        if holder["project"]:
+            lines.append("   " + " / ".join(_clean(v) for v in (holder["project"], holder["timeline"]) if v))
+        lines.append(f"   for {holder['held_for']}, last command {holder['idle_for']} ago")
+    elif data["command_running"]:
+        lines.append("\U0001F534 a command is still running")
+    else:
+        lines.append("\U0001F7E2 free" + (f", reserved for '{_clean(line[0]['title'])}'" if line else ""))
+    lines.append("")
+    if not line:
+        lines.append("Nobody in line")
+    for w in line:
+        ticket = f"#{w['ticket']} " if w["ticket"] else ""
+        task = f" - {_clean(w['task'])}" if w["task"] else ""
+        lines.append(f"{w['position']}. {ticket}{_clean(w['title'])}{task} ({w['waiting_for']})")
+    return "\n".join(lines)
 
 
 def take(task=None, minutes=None):
@@ -469,7 +507,10 @@ def release(force=False):
     me = identity()
     with _state() as state:
         holder = state.get("holder")
+        queued = any(w.get("holder") == me["holder"] for w in state["waiting"])
         state["waiting"] = [w for w in state["waiting"] if w.get("holder") != me["holder"]]
+        if queued and holder != me["holder"] and not force:
+            return {"released": False, "left_line": True}
         if not holder:
             return {"released": False, "note": "the turn was already free"}
         if holder != me["holder"] and not force:
@@ -487,24 +528,38 @@ def _leave(holder):
         state["waiting"] = [w for w in state["waiting"] if w.get("holder") != holder]
 
 
-def wait(timeout=None, poll=1.0):
-    """Join the line and return when the turn is this session's to use. It is not taken here: the first command
-    takes it, within OFFER seconds."""
+def wait(timeout=None, poll=1.0, task=None, joined=None):
+    """Take a ticket, join the line and return when the turn is this session's to use. It is not taken here: the
+    first command takes it, within OFFER seconds. `joined(ticket, position, holder_title)` is called once in line."""
     if not enabled():
         return {"your_turn": True, "enabled": False}
     me = identity()
     began = time.time()
+    ticket = None
     try:
         while True:
             with _state() as state:
                 if state.get("holder") == me["holder"]:
                     return {"your_turn": True, "note": "this session already has the turn"}
-                if all(w.get("holder") != me["holder"] for w in state["waiting"]):
-                    state["waiting"].append({**me, "since": began})
+                mine = next((w for w in state["waiting"] if w.get("holder") == me["holder"]), None)
+                if ticket is None:
+                    if mine is None:
+                        number = max((w.get("ticket") or 0 for w in state["waiting"]), default=0) + 1
+                        mine = {**me, "since": began, "ticket": number}
+                        state["waiting"].append(mine)
+                    if task is not None:
+                        mine["task"] = task
+                    ticket = mine.get("ticket") or 0
                     _settle(state, time.time())
+                    if joined:
+                        holder = state.get("title") if state.get("holder") else None
+                        joined(ticket, state["waiting"].index(mine) + 1, holder)
+                elif mine is None:
+                    raise ResolveError("This session is no longer in line", code="wait_cancelled",
+                                       hint="Run turn wait again to take a new ticket")
                 if not state.get("holder") and state["waiting"][0]["holder"] == me["holder"] \
                         and not _held(_lock_path()):
-                    return {"your_turn": True, "waited_seconds": int(time.time() - began),
+                    return {"your_turn": True, "ticket": ticket, "waited_seconds": int(time.time() - began),
                             "note": f"run a command (or turn take) within {OFFER} s, then open your project and timeline"}
             if timeout is not None and time.time() - began >= timeout:
                 raise ResolveError(f"Still not this session's turn after {timeout:g} s", code="wait_timeout",

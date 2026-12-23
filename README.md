@@ -162,7 +162,7 @@ Another session trying to write gets exit status 1, and nothing is done:
 
 ```json
 {"error": "Resolve is in use by 'Second cut review' (red markers) for 4 min, last command 20 s ago",
- "error_code": "resolve_busy", "hint": "Wait with: cli-anything-davinci-resolve turn wait (reading commands work meanwhile)"}
+ "error_code": "resolve_busy", "hint": "Join the line with: cli-anything-davinci-resolve turn wait --task '...' (reading commands work meanwhile)"}
 ```
 
 ### What needs the turn
@@ -176,16 +176,49 @@ Another session trying to write gets exit status 1, and nothing is done:
 
 `turn status` shows who has the turn, for what, since when, and who is waiting.
 
+### Green Room: tickets and the line
+The Green Room is where the other sessions wait to go on.
+
+```bash
+cli-anything-davinci-resolve turn wait --task "subtitles"   # an agent runs this in the background
+# green room: ticket 2, position 2, Resolve is with 'Second cut review'
+cli-anything-davinci-resolve turn watch                     # for a person: live view, Ctrl-C to close
+```
+
+```
+GREEN ROOM - DaVinci Resolve
+
+🔴 Second cut review
+   red markers
+   Client project / 15 - v2
+   for 4 min, last command 20 s ago
+
+1. #1 Client A video - music (2 min)
+2. #2 Client B video - subtitles (40 s)
+```
+
+- **Ticket:** `turn wait` takes it and prints it (on stderr) with the position. First in, first served. Numbers start
+  again from 1 when the line is empty. Running `turn wait` again keeps the place; `--task` changes the job shown.
+- **Task:** what you wrote in `turn wait --task` becomes the task of the turn when you get it.
+- **Stay there:** the ticket lives as long as `turn wait` is running (or until you are served). Giving up
+  (`--timeout`, Ctrl-C) leaves the line. There is no booking without waiting: a free turn kept for somebody who is
+  not listening would only stall the others.
+- **Leave:** `turn release` while in line answers `"left_line": true`, and the waiting `turn wait` ends with
+  `wait_cancelled`. The same happens if the line is lost (damaged state file, computer asleep): run `turn wait` again.
+- **The view:** `turn watch [--every S] [--once]` shows holder, task, project and timeline, and the line. It only
+  looks: it takes nothing and renews nothing, and works with Resolve closed. In the Claude desktop app, run it in the
+  Terminal panel. With `--json` it prints what `turn status` prints.
+
 ### The rules
 - **Take:** the first command that needs it takes it. `turn take --task "..."` does it earlier and says what for.
 - **Keep:** every command of the holder renews it. While a command that needs the turn runs, it never expires, however
   long it takes. Two commands of the same session run one at a time.
 - **Lose:** after 10 minutes without commands, or at once if the session's process is gone (`CLAUDE_PID`, or the
   terminal). With nobody waiting, the next command of the same session simply takes it again.
-- **Wait:** `turn wait [--timeout S]` blocks until it is your turn (an agent runs it in the background and is woken
-  when it ends). It does not take the turn: you have 60 seconds to run a command, then the next in line gets it.
-  Waiting sessions go first, in order of arrival. The holder sees `"waiting": [...]` in its results (on stderr when
-  the result is a list).
+- **Wait:** `turn wait [--task "..."] [--timeout S]` blocks until it is your turn (an agent runs it in the background
+  and is woken when it ends). It does not take the turn: you have 60 seconds to run a command, then the next in line
+  gets it. Waiting sessions go first, in order of arrival. The holder sees `"waiting": [...]` in its results (on
+  stderr when the result is a list).
 - **Renders:** `render start` returns at once and holds nothing. Follow it with `render wait JOB_ID`, which keeps the
   turn while the render runs.
 - **Force:** `turn release --force --yes`, only when the user asks. It does not interrupt a command already running:

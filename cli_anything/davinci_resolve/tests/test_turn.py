@@ -407,6 +407,83 @@ class TestQueue:
         assert state()["waiting"] == []
 
 
+# ---- green room: tickets and the view ---------------------------------------------------
+class TestGreenRoom:
+    def queue(self, as_session, name, task=None):
+        """Join the line as `name` and stay in it, like a `turn wait` still running."""
+        as_session(name)
+
+        def stop(seconds):
+            raise StopIteration
+        real = turn.time.sleep
+        turn.time.sleep = stop
+        try:
+            turn.wait(task=task)
+        except StopIteration:
+            pass
+        finally:
+            turn.time.sleep = real
+
+    def test_tickets_task_and_position_are_shown(self, fake, as_session):
+        ok("turn", "take", "--task", "cut")
+        self.queue(as_session, "first", "subtitles")
+        self.queue(as_session, "second", "export")
+        waiting = ok("turn", "status")["waiting"]
+        assert [(w["position"], w["ticket"], w["task"]) for w in waiting] == [(1, 1, "subtitles"), (2, 2, "export")]
+
+    def test_waiting_again_keeps_the_ticket_and_updates_the_task(self, fake, as_session):
+        ok("turn", "take")
+        self.queue(as_session, "first", "old")
+        self.queue(as_session, "second")
+        self.queue(as_session, "first", "new")
+        assert [(w["holder"], w["ticket"], w.get("task")) for w in state()["waiting"]] == \
+            [("first", 1, "new"), ("second", 2, None)]
+
+    def test_the_queued_task_becomes_the_task_of_the_turn(self, fake, as_session):
+        ok("turn", "take", "--task", "cut")
+        self.queue(as_session, "first", "subtitles")
+        as_session(ME)
+        ok("turn", "release")
+        as_session("first")
+        ok("project", "save")
+        assert state()["task"] == "subtitles"
+
+    def test_wait_says_the_ticket(self, fake, as_session):
+        ok("turn", "take")
+        as_session(OTHER)
+        code, data, result = run("turn", "wait", "--task", "export", "--timeout", "0")
+        assert data["error_code"] == "wait_timeout"
+        assert "ticket 1" in result.stderr and "position 1" in result.stderr
+
+    def test_leaving_the_line(self, fake, as_session):
+        ok("turn", "take")
+        self.queue(as_session, "first")
+        assert ok("turn", "release") == {"released": False, "left_line": True}
+        assert state()["waiting"] == [] and state()["holder"] == ME
+
+    def test_a_wait_whose_ticket_was_cancelled_ends(self, fake, as_session, monkeypatch):
+        ok("turn", "take")
+        as_session(OTHER)
+        monkeypatch.setattr(turn.time, "sleep", lambda s: edit_state(lambda st: st.update(waiting=[])))
+        with pytest.raises(ResolveError) as e:
+            turn.wait(timeout=5)
+        assert e.value.code == "wait_cancelled" and state()["waiting"] == []
+
+    def test_watch_shows_holder_task_and_queue_and_changes_nothing(self, fake, as_session):
+        ok("turn", "take", "--task", "cut\x1b[2J")
+        self.queue(as_session, "first", "subtitles")
+        before = state()
+        result = CliRunner().invoke(root.cli, ["turn", "watch", "--once"], obj={})
+        assert result.exit_code == 0, result.output
+        for word in ("GREEN ROOM", "cut", "test-sess", "#1", "first", "subtitles"):
+            assert word in result.output
+        assert "\x1b" not in result.output and state() == before
+
+    def test_watch_when_free(self):
+        result = CliRunner().invoke(root.cli, ["turn", "watch", "--once"], obj={})
+        assert result.exit_code == 0 and "free" in result.output
+
+
 # ---- moved under you --------------------------------------------------------------------
 class TestMoved:
     def mouse(self, fake, project="A", timeline=0):

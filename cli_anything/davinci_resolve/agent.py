@@ -67,7 +67,7 @@ WRITES = {
     "timeline remove-silence", "timeline rename", "timeline smart-reframe", "timeline snapshot",
     "timeline track-enable", "timeline track-lock", "timeline track-name",
 }
-TURN_COMMANDS = {"turn status", "turn take", "turn release", "turn wait", "turn run"}
+TURN_COMMANDS = {"turn status", "turn take", "turn release", "turn wait", "turn watch", "turn run"}
 
 
 def needs_turn(path, params):

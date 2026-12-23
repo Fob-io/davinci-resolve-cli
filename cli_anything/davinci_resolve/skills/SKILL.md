@@ -11,12 +11,12 @@ Thin CLI over the Resolve scripting API. Resolve holds all state; the CLI only k
 One Resolve, one current timeline: only the session with **the turn** may write. The first write takes it.
 - At the start of a job: `turn take --task "what you are doing"`, **then open your project and timeline** (`project open`, `timeline set`), even if they look open already.
 - At the end, or before a long pause without Resolve: `turn release`. When results show `"waiting"`, release at the first safe point.
-- `error_code: "resolve_busy"`: nothing was done. Run `turn wait` in the background and continue when it ends (you then have 60 s for your first command); reading commands work meanwhile. Never `turn release --force` unless the user asks. Never work around it with another tool (raw API, MCP, `RESOLVE_CLI_TURN=off`).
+- `error_code: "resolve_busy"`: nothing was done. Run `turn wait --task "what you will do"` in the background (that is your ticket in the Green Room queue; `turn release` leaves it) and continue when it ends (you then have 60 s for your first command); reading commands work meanwhile. Never `turn release --force` unless the user asks. Never work around it with another tool (raw API, MCP, `RESOLVE_CLI_TURN=off`).
 - `error_code: "moved_under_you"`: somebody (often the user) switched project or timeline; nothing was done. Do not just retry. Read `status`, then go back (`timeline set` / `project open`) or, if what is open is what you should work on, `turn take`.
 - After a `resolve_busy` or a lost turn, read the timeline again: item numbers and frames may be stale.
 - Scripts that use the scripting API directly: `turn run --task "..." -- python3 script.py`.
 - `render start` returns at once: follow it with `render wait JOB_ID`, which keeps the turn while it renders.
-- `turn status` shows who has it and who waits.
+- `turn status` shows who has it and who waits (tickets, tasks). `turn watch` is the live view for the user: tell them about it, do not run it yourself without `--once`.
 
 ## Prerequisites
 - DaVinci Resolve Studio running, Preferences > System > General > External scripting = Local.

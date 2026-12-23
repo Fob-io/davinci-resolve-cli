@@ -3,6 +3,7 @@ grade versions/nodes/groups, timeline versions, presets, settings, project libra
 gallery albums and analysis. Registered onto the existing groups by `register`."""
 import json
 import subprocess
+import time
 
 import click
 
@@ -1366,10 +1367,38 @@ def register_turn(cli, fail, emit):
 
     @tg.command("wait")
     @click.option("--timeout", type=click.FloatRange(min=0), help="Give up after this many seconds (default: never).")
+    @click.option("--task", help="The job you will do, shown in the line.")
     @click.pass_context
-    def turn_wait(ctx, timeout):
-        """Join the line and block until it is your turn. Run it in the background and carry on when it ends."""
-        answer(ctx, turn.wait, timeout)
+    def turn_wait(ctx, timeout, task):
+        """Take a ticket and block until it is your turn. Run it in the background and carry on when it ends.
+
+        To leave the line: turn release."""
+        def joined(ticket, position, holder):
+            busy = f", Resolve is with '{turn._clean(holder)}'" if holder else ""
+            click.echo(f"green room: ticket {ticket}, position {position}{busy}", err=True)
+        answer(ctx, lambda: turn.wait(timeout, task=task, joined=joined))
+
+    @tg.command("watch")
+    @click.option("--every", type=click.FloatRange(min=0.5), default=2, show_default=True, help="Seconds between refreshes.")
+    @click.option("--once", is_flag=True, help="Print it once and end.")
+    @click.pass_context
+    def turn_watch(ctx, every, once):
+        """The green room: who has Resolve, for what, and who is next. Ctrl-C to close. It only looks."""
+        if ctx.obj["json"]:
+            return answer(ctx, turn.status)
+        try:
+            while True:
+                screen = turn.render(turn.status())
+                if not once:
+                    click.clear()
+                click.echo(screen)
+                if once:
+                    return
+                time.sleep(every)
+        except KeyboardInterrupt:
+            return
+        except OSError as e:
+            return fail(ctx, f"{type(e).__name__}: {e}", "internal")
 
     @tg.command("run", context_settings={"ignore_unknown_options": True})
     @click.option("--task", help="The job you are doing, shown to the sessions you block.")
