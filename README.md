@@ -63,12 +63,12 @@ xychart-beta
     title "Text the agent reads, in thousands of characters"
     x-axis ["CLI --help path", "CLI SKILL.md", "MCP tool definitions", "MCP full API stub"]
     y-axis "k chars" 0 --> 180
-    bar [5.4, 24.4, 24.5, 174]
+    bar [5.4, 27.7, 24.5, 174]
 ```
 
 - The three `--help` pages down to one command (`--help`, `timeline --help`, `timeline add-transitions --help`) are
   about 5,400 characters.
-- The CLI's full reference, `SKILL.md`, is about as large as the MCP's 19 tool definitions: the CLI is **not**
+- The CLI's full reference, `SKILL.md`, is larger than the MCP's 19 tool definitions: the CLI is **not**
   automatically lighter.
 - The MCP does not need the full stub for every job: one `search_scripting_api` call can return under 1,000 characters.
 
@@ -186,6 +186,8 @@ Another session trying to write gets exit status 1, and nothing is done:
   when it ends). It does not take the turn: you have 60 seconds to run a command, then the next in line gets it.
   Waiting sessions go first, in order of arrival. The holder sees `"waiting": [...]` in its results (on stderr when
   the result is a list).
+- **Renders:** `render start` returns at once and holds nothing. Follow it with `render wait JOB_ID`, which keeps the
+  turn while the render runs.
 - **Force:** `turn release --force --yes`, only when the user asks. It does not interrupt a command already running:
   the next one starts after it ends.
 - **Block the others:** `turn take --task "user at work" --for 60` keeps it for 60 minutes without commands. It blocks
@@ -239,10 +241,11 @@ command in a new process session is not protected between commands.
 ```bash
 git clone https://github.com/Fob-io/davinci-resolve-cli.git && cd davinci-resolve-cli
 python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev]"
-.venv/bin/python -m pytest cli_anything/davinci_resolve/tests/test_core.py -v    # no Resolve needed
+.venv/bin/python -m pytest cli_anything/davinci_resolve/tests/test_core.py cli_anything/davinci_resolve/tests/test_turn.py -v    # no Resolve needed
 ```
 E2E tests need a running Resolve with nobody using it. They EMPTY and reuse one project, `cli_anything_test` in the root folder or the one named by `RESOLVE_CLI_TEST_PROJECT` ("Folder/Name"), then reopen the project that was open.
-Run it only with Resolve idle: `CLI_ANYTHING_FORCE_INSTALLED=1 .venv/bin/python -m pytest cli_anything/davinci_resolve/tests -v -s`.
+Run them only with Resolve idle, holding the turn so that no other session steps in:
+`CLI_ANYTHING_FORCE_INSTALLED=1 .venv/bin/cli-anything-davinci-resolve turn run --task e2e -- .venv/bin/python -m pytest cli_anything/davinci_resolve/tests/test_full_e2e.py -v -s`.
 
 ## License
 MIT, see [LICENSE](LICENSE).

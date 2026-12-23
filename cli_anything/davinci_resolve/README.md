@@ -41,6 +41,9 @@ Errors exit 1 (2 if Resolve is unreachable) and print `{"error": ..., "error_cod
 
 ## Tests
 ```bash
-CLI_ANYTHING_FORCE_INSTALLED=1 .venv/bin/python -m pytest cli_anything/davinci_resolve/tests -v -s
+.venv/bin/python -m pytest cli_anything/davinci_resolve/tests/test_core.py cli_anything/davinci_resolve/tests/test_turn.py
+# real Resolve, holding the turn:
+CLI_ANYTHING_FORCE_INSTALLED=1 .venv/bin/cli-anything-davinci-resolve turn run --task e2e -- \
+  .venv/bin/python -m pytest cli_anything/davinci_resolve/tests/test_full_e2e.py -v -s
 ```
 E2E tests need a running Resolve with nobody using it. They EMPTY and reuse one project, `cli_anything_test` in the root folder or the one named by `RESOLVE_CLI_TEST_PROJECT` ("Folder/Name"), then reopen the project that was open.

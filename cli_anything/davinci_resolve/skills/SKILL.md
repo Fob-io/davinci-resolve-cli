@@ -15,6 +15,7 @@ One Resolve, one current timeline: only the session with **the turn** may write.
 - `error_code: "moved_under_you"`: somebody (often the user) switched project or timeline; nothing was done. Do not just retry. Read `status`, then go back (`timeline set` / `project open`) or, if what is open is what you should work on, `turn take`.
 - After a `resolve_busy` or a lost turn, read the timeline again: item numbers and frames may be stale.
 - Scripts that use the scripting API directly: `turn run --task "..." -- python3 script.py`.
+- `render start` returns at once: follow it with `render wait JOB_ID`, which keeps the turn while it renders.
 - `turn status` shows who has it and who waits.
 
 ## Prerequisites

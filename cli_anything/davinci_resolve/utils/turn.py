@@ -84,6 +84,8 @@ def _state(write=True):
         fcntl.flock(fd, fcntl.LOCK_EX)
         state = _load()
         _settle(state, time.time())
+        if write:  # before the block, which may raise: the start of a reservation must not be forgotten
+            _save(state)
         yield state
         if write:
             _save(state)
@@ -338,6 +340,8 @@ class Gate:
             with _state() as state:
                 if state.get("holder") and (self.nested or state["holder"] == self.me["holder"]):
                     state["last_used"] = time.time()  # the countdown starts when the command ends
+        except OSError as e:  # the command itself is done: an error here would invite doing it twice
+            print(f"warning: could not renew the turn: {e}", file=sys.stderr)
         finally:
             os.close(self.fd)  # not LOCK_UN: a program started by `turn run` may still share the lock
             self.fd = None

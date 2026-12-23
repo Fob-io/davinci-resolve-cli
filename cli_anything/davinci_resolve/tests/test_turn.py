@@ -367,6 +367,15 @@ class TestQueue:
         as_session("second")
         ok("project", "save")
 
+    def test_a_reservation_runs_out_when_only_refused_writes_look_at_it(self, fake, as_session):
+        ok("project", "save")
+        self.queue(["gone quiet"])  # its `turn wait` was killed, the session is still alive
+        age(turn.EXPIRY + 1)
+        as_session(OTHER)
+        assert error("project", "save") == "resolve_busy"
+        edit_state(lambda s: s["waiting"][0].update(offered_at=s["waiting"][0]["offered_at"] - turn.OFFER - 1))
+        ok("project", "save")
+
     def test_a_dead_first_in_line_is_passed_over(self, fake, as_session):
         gone = subprocess.Popen([sys.executable, "-c", "pass"])
         gone.wait()
