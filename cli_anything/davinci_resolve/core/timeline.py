@@ -1020,6 +1020,10 @@ def insert_title(resolve, name, track=1, at=0, duration=None, kind="fusion-title
     try:
         for k in others:
             tl.SetTrackLock(*k, True)
+        loose = [f"{t}:{n}" for t, n in others if not tl.GetIsTrackLocked(t, n)]
+        if loose:  # the insert would ripple or split them
+            raise ResolveError(f"Resolve did not lock {loose}: nothing was inserted", code="lock_failed",
+                               hint="Use --mode native, or reopen the project and retry")
         tl.SetTrackLock("video", track, False)
         if duration:
             tl.SetMarkInOut(at, at + duration - 1)

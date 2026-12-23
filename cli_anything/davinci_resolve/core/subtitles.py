@@ -102,20 +102,15 @@ def _restore_tracks(resolve, tl, before):
 
 
 def _keep_render_settings(project):
-    """The API cannot read the render settings, so they are parked in a temporary preset. Returns the function that puts
-    them back: otherwise the next `render add` without --preset would queue an audio-only job in a temporary folder."""
-    name = f"zz_cli_render_{os.getpid()}"
-    saved = project.SaveAsNewRenderPreset(name)
+    """Returns the function that undoes the audio-only render settings: otherwise the next `render add` without --preset
+    would queue an audio-only job called "voce". Not through a temporary preset: measured on 21.2.2, after
+    SaveAsNewRenderPreset Resolve ignores SetTrackLock, and a ripple insert then splits the clips on "locked" tracks."""
     chosen = project.GetCurrentRenderFormatAndCodec() or {}
 
     def restore():
-        back = saved and project.LoadRenderPreset(name)
-        if saved:
-            project.DeleteRenderPreset(name)
-        if not back:
-            project.SetRenderSettings({"ExportVideo": True, "ExportAudio": True})
-            if chosen.get("format") and chosen.get("codec"):
-                project.SetCurrentRenderFormatAndCodec(chosen["format"], chosen["codec"])
+        project.SetRenderSettings({"ExportVideo": True, "ExportAudio": True, "CustomName": ""})
+        if chosen.get("format") and chosen.get("codec"):
+            project.SetCurrentRenderFormatAndCodec(chosen["format"], chosen["codec"])
     return restore
 
 

@@ -67,7 +67,9 @@ def scratch():
     """
     from cli_anything.davinci_resolve.utils.resolve_backend import connect
 
-    pm = connect().GetProjectManager()
+    resolve = connect()
+    pm = resolve.GetProjectManager()
+    page = resolve.GetCurrentPage()
     prev = pm.GetCurrentProject()
     prev_name, prev_folder = (prev.GetName() if prev else None), pm.GetCurrentFolder()
     if prev is not None and prev_name != "Untitled Project":
@@ -78,6 +80,7 @@ def scratch():
     project = pm.LoadProject(TEST_PROJECT) if TEST_PROJECT in (pm.GetProjectListInCurrentFolder() or []) else pm.CreateProject(TEST_PROJECT)
     assert project is not None
     _empty_project(project)
+    resolve.OpenPage("edit")
     yield TEST_PROJECT
     pm.SaveProject()
     pm.GotoRootFolder()
@@ -85,6 +88,8 @@ def scratch():
         pm.OpenFolder(prev_folder)
     if prev_name and prev_name != "Untitled Project":
         pm.LoadProject(prev_name)
+    if page:
+        resolve.OpenPage(page)
 
 
 class TestStatus:
@@ -345,6 +350,11 @@ class TestSubtitlesE2E:
         assert out["method"] == "render" and os.path.getsize(rendered) > 1000
         assert jrun("timeline", "tracks")[0]["enabled"] and jrun("status")["page"] != "deliver"
         assert jrun("render", "jobs") == []
+        # the audio-only settings of the voice render must not leak into the next job
+        jrun("render", "add", str(tmp_path))
+        job = jrun("render", "jobs")[0]
+        assert job["IsExportVideo"] and "voce" not in job["OutputFilename"], job
+        jrun("render", "delete", job["JobId"])
 
         # --- apply: first build, then guarded rebuild
         words = [[w, start + 10 + 12 * i, start + 20 + 12 * i] for i, w in enumerate("uno due tre quattro cinque sei".split())]
@@ -503,7 +513,7 @@ class TestAgentErgonomics:
         assert shown["mutating"] and {p["name"] for p in shown["params"]} >= {"track", "items", "dry_run"}
         listed = {c["command"]: c["mutating"] for c in jrun("schema", "list")}
         assert listed["timeline delete-clips"] is True and listed["timeline list"] is False
-        assert run("schema", "show", "no", "such", check=False).returncode == 2
+        assert run("schema", "show", "no", "such", check=False).returncode == 1
 
         before = jrun("media", "tree")
         preview = jrun("media", "new-bin", "dryrun_bin", "--dry-run")
@@ -650,6 +660,60 @@ class TestClipWorkflowRequestsE2E:
         busy = run("--json", "timeline", "insert-title", "Solid Color", "--kind", "generator", "--track", "5", "--at", "5", check=False)
         assert busy.returncode == 1 and json.loads(busy.stdout)["error_code"] == "track_occupied"
         assert all("type" in c for c in jrun("media", "clips"))
+
+
+class TestReviewFixesE2E:
+    """The serious bugs of the pre-release review, on real Resolve: nothing is lost when a command fails."""
+
+    def test_flow(self, scratch, tmp_path):
+        clip = tmp_path / "rev30.mp4"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=4:size=640x360:rate=30",
+                        "-f", "lavfi", "-i", "sine=duration=4", "-shortest", "-pix_fmt", "yuv420p", str(clip)], check=True)
+        jrun("media", "import", str(clip))
+        jrun("timeline", "new", "Rev")
+        jrun("timeline", "set", "Rev")
+        for at in (0, 60, 120):
+            jrun("timeline", "append", "rev30.mp4", "--track", "video:1", "--start", "20", "--frames", "60", "--at", str(at))
+        jrun("timeline", "add-transition", "--track", "video:1", "--item", "@70", "--edge", "end", "--duration", "10")
+        start = jrun("timeline", "info")["start_frame"]
+        words = [["uno", start + 5, start + 25], ["due", start + 70, start + 100]]
+        plan = tmp_path / "plan.json"
+        plan.write_text(json.dumps({"timeline": "Rev", "maxc": 20, "replace": True, "confirmed": True, "ext_words": words,
+                                    "ranges": [[start, start + 40, [["uno", 1]]], [start + 60, start + 110, [["due", 1]]]]}))
+        assert jrun("subs", "apply", str(plan))["count"] == 2
+        subs = jrun("subs", "list")
+
+        def video():
+            return [(x["kind"], x["rel_start"]) for x in jrun("timeline", "items", "--track", "video:1")]
+
+        # insert-title: an unknown name fails without touching the subtitles
+        failed = run("--json", "timeline", "insert-title", "NoSuchTitle_x", "--track", "2", "--at", "0", "--duration", "20", check=False)
+        assert failed.returncode == 1, failed.stdout
+        assert jrun("subs", "list") == subs
+
+        # insert-gap: clips, transition and subtitles move together, with a backup
+        assert run("--json", "timeline", "insert-gap", "--at", "60", "--frames", "15", "--exclude", "audio:9", "--yes", check=False).returncode == 1
+        before = video()
+        gap = jrun("timeline", "insert-gap", "--at", "60", "--frames", "15", "--backup", str(tmp_path / "gap.drt"), "--yes")
+        assert os.path.getsize(gap["backup"]) > 0
+        after = video()
+        moved = [(k, s + 15 if s >= 60 else s) for k, s in before]
+        assert [x for x in after if x[0] == "clip"] == [x for x in moved if x[0] == "clip"]
+        assert after == moved or "warning" in gap, (before, after, gap)
+        shift = [b["start"] - a["start"] for a, b in zip(subs, jrun("subs", "list"))]
+        assert shift == [0, 15]
+
+        # decompose: a bad map is refused while the compound is still there
+        jrun("timeline", "new", "Outer")
+        jrun("timeline", "set", "Outer")
+        jrun("timeline", "append", "Rev", "--at", "0")
+        nested = jrun("timeline", "items", "--track", "video:1")
+        for bad in ("video:1=audio:1", "video:1=video:9"):
+            refused = run("--json", "item", "decompose", "--track", "video:1", "--item", "1", "--move-map", bad, "--yes", check=False)
+            assert refused.returncode == 1, refused.stdout
+            assert jrun("timeline", "items", "--track", "video:1") == nested
+        assert run("--json", "api", "call", "TimelineItem.DecomposeInPlace", "--track", "video:1", "--item", "1", check=False).returncode == 1
+        assert jrun("timeline", "items", "--track", "video:1") == nested
 
 
 class TestStructureDumpE2E:

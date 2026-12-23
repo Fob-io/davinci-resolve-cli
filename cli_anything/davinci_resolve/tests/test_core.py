@@ -1780,6 +1780,30 @@ class TestNativeTitleRollback:
         assert {c.GetUniqueId() for c in tl.clips} == {"a", "s1"}
 
 
+class TestRippleTitleLocks:
+    def test_nothing_is_inserted_when_resolve_ignores_the_locks(self, monkeypatch):
+        tl = EditTimeline([Clip("a", 0, 100), Clip("top", 200, 210, ("video", 2))])
+        tl._methods.update(SetTrackLock=True, GetCurrentTimecode="00:00:00:00")  # returns True, locks nothing
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "insert-title", "Text+", "--mode", "ripple",
+                            "--track", "2", "--at", "10", "--duration", "20")
+        assert code == 1 and data["error_code"] == "lock_failed" and "video:1" in data["error"]
+        assert not any(n.startswith("Insert") for n, _ in tl.log)
+
+
+class TestVoiceRenderSettings:
+    def test_restored_without_a_render_preset(self):
+        from cli_anything.davinci_resolve.core import subtitles
+
+        project = Bridge(GetCurrentRenderFormatAndCodec={"format": "mp4", "codec": "H265"}, SetRenderSettings=True,
+                         SetCurrentRenderFormatAndCodec=True)
+        subtitles._keep_render_settings(project)()
+        calls = dict(project.log)
+        assert not any("Preset" in name for name in calls)  # saving a preset makes Resolve ignore track locks afterwards
+        settings = calls["SetRenderSettings"][0]
+        assert settings["ExportVideo"] is True and settings["CustomName"] == ""
+        assert tuple(calls["SetCurrentRenderFormatAndCodec"]) == ("mp4", "H265")
+
+
 class TestUsageContract:
     def usage(self, *args):
         out = CliRunner().invoke(root.cli, list(args), obj={})
