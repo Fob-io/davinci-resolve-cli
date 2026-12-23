@@ -16,13 +16,13 @@ It works with **DaVinci Resolve Studio** on macOS.
 
 ## Contents
 
-- [Install](#install)
-- [Use it](#use-it)
-- [CLI or MCP?](#cli-or-mcp)
-- [Benchmark](#benchmark)
-- [Sharing one Resolve: the turn](#sharing-one-resolve-the-turn)
-- [Development](#development)
-- [License](#license)
+- ### → [Install](#install)
+- ### → [Use it](#use-it)
+- ### → [CLI or MCP?](#cli-or-mcp)
+- ### → [Benchmark](#benchmark)
+- ### → [Sharing one Resolve: the turn](#sharing-one-resolve-the-turn)
+- ### → [Development](#development)
+- ### → [License](#license)
 
 ## Install
 
