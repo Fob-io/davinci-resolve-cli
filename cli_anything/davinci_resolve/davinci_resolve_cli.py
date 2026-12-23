@@ -537,7 +537,7 @@ def subs_list(ctx):
 
 @subs_group.command("export-voice")
 @click.option("--track", type=commands_extra.TrackNumber("audio"), default=1, show_default=True, help="Audio track with the voice (1 or audio:1).")
-@click.option("--out", help="WAV path (default: temp bsd-voce.wav).")
+@click.option("--out", help="WAV path, overwritten if it exists (default: bsd-voce.wav in a new temporary folder; the path is in the result).")
 @click.option("--method", type=click.Choice(["auto", "files", "render"]), default="auto", show_default=True,
               help="files = ffmpeg on source clips; render = render the track from Resolve (multicam/compound).")
 @click.pass_context

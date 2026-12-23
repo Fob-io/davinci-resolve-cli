@@ -497,6 +497,10 @@ class ReplSkin:
 
             style = self.get_prompt_style()
 
+            # the history can hold project and client names: only this user may read it
+            os.close(os.open(self.history_file, os.O_CREAT | os.O_WRONLY, 0o600))
+            os.chmod(self.history_file, 0o600)
+
             session = PromptSession(
                 history=FileHistory(self.history_file),
                 auto_suggest=AutoSuggestFromHistory(),

@@ -576,10 +576,14 @@ def test_transcribe_works_in_a_shell_without_utf8(tmp_path):
            "PYTHONPATH": os.pathsep.join([str(tmp_path), os.getcwd()])}
     env.pop("PYTHONIOENCODING", None)
     wav = str(tmp_path / "v.wav")
+    open(wav, "w").close()
+    (tmp_path / "victim").write_text("keep")
+    os.symlink(tmp_path / "victim", wav + ".words.json")  # a planted link must be replaced, not followed
     out = subprocess.run([sys.executable, "-c", _ASCII_SHELL_TRANSCRIBE, wav], env=env, capture_output=True)
     assert out.returncode == 0, out.stdout + out.stderr[-800:]
     assert json.loads(out.stdout)["text"] == "perch\u00e9"
     assert json.loads((tmp_path / "v.wav.words.json").read_text(encoding="utf-8"))[0][0] == "perch\u00e9"
+    assert (tmp_path / "victim").read_text() == "keep"
 
 
 class TestMarkerGaps:

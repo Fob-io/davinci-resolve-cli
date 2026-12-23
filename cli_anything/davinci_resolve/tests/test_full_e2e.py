@@ -44,6 +44,7 @@ def jrun(*args):
 
 
 TEST_FOLDER, _, TEST_PROJECT = os.environ.get("RESOLVE_CLI_TEST_PROJECT", "cli_anything_test").rpartition("/")
+TEST_PATH = f"{TEST_FOLDER}/{TEST_PROJECT}".lstrip("/")
 
 
 def _empty_project(project):
@@ -672,11 +673,11 @@ class TestStructureDumpE2E:
             assert r["kind"] in {"clip", "still", "compound", "fusion_clip", "nested_timeline", "title", "generator",
                                  "adjustment", "transition", "subtitle"}
 
-        opened = jrun("project", "open", f"{TEST_FOLDER}/{TEST_PROJECT}")
+        opened = jrun("project", "open", TEST_PATH)
         assert opened["project"] == TEST_PROJECT and opened["folder"] == TEST_FOLDER and opened["attempts"] >= 1
         missing = run("--json", "project", "open", "NoSuchFolder/x", check=False)
         assert missing.returncode == 1 and json.loads(missing.stdout)["error_code"] == "folder_not_found"
-        jrun("project", "open", f"{TEST_FOLDER}/{TEST_PROJECT}")  # a failed path leaves the folder at the root
+        jrun("project", "open", TEST_PATH)  # a failed path leaves the folder at the root
 
     def test_watchdog_ends_hung_call(self):
         code = ("import time\nfrom cli_anything.davinci_resolve.utils.watchdog import Guard\n"

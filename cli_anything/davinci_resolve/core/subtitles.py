@@ -29,11 +29,14 @@ SUBS_PYTHON = os.path.expanduser("~/venv-subs/bin/python")
 NO_CWD = "import sys; sys.path[:] = [p for p in sys.path if p]\n"
 
 _TRANSCRIBE = NO_CWD + """
-import json, stable_whisper
+import json, os, stable_whisper, tempfile
 wav, fps, start, model = sys.argv[1], float(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 r = stable_whisper.load_model(model).transcribe(wav, language="it", fp16=False, verbose=None)
 ws = [(w.word.strip(), round(w.start * fps) + start, round(w.end * fps) + start) for s in r.segments for w in s.words]
-json.dump(ws, open(wav + ".words.json", "w", encoding="utf-8"), ensure_ascii=False)
+fd, new = tempfile.mkstemp(dir=os.path.dirname(wav), suffix=".words.json")  # renamed into place: never writes through a link
+with open(fd, "w", encoding="utf-8") as f:
+    json.dump(ws, f, ensure_ascii=False)
+os.replace(new, wav + ".words.json")
 print(json.dumps({"words": len(ws), "json": wav + ".words.json", "text": r.text}, ensure_ascii=False))
 """
 
@@ -189,7 +192,14 @@ def export_voice(resolve, track=1, out=None, method="auto"):
     if not items:
         raise ResolveError(f"No clips on audio track {track}")
     clips = [x for x in items if x.GetMediaPoolItem()]
-    out = out or os.path.join(tempfile.gettempdir(), "bsd-voce.wav")
+    if out:
+        out = os.path.abspath(os.path.expanduser(out))
+        if not out.lower().endswith(".wav"):
+            raise ResolveError("--out must end in .wav", code="bad_path")
+        if not os.path.isdir(os.path.dirname(out)):
+            raise ResolveError(f"Folder not found: {os.path.dirname(out)}", code="bad_path")
+    else:
+        out = os.path.join(tempfile.mkdtemp(prefix=SRT_PREFIX), "bsd-voce.wav")
     pathless = [x for x in clips if not x.GetMediaPoolItem().GetClipProperty("File Path")]
     if method == "auto":
         method = "render" if pathless or not clips else "files"
@@ -221,6 +231,9 @@ def _python_with_stable_ts():
 def transcribe(resolve, wav, model="large-v3-turbo"):
     """Word timings (absolute timeline frames) with stable-ts. Never installs anything."""
     tl = current_timeline(resolve)
+    wav = os.path.abspath(os.path.expanduser(wav))
+    if not os.path.isfile(wav):
+        raise ResolveError(f"WAV not found: {wav}", code="bad_path")
     py = _python_with_stable_ts()
     if py is None:
         raise ResolveError(
@@ -426,8 +439,9 @@ def apply_plan(resolve, plan):
         raise ResolveError("Resulting subtitles overlap")
     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in tl.GetName())
     stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"  # unique name: Resolve reuses a pool item of the same name
-    path = os.path.join(tempfile.gettempdir(), f"{SRT_PREFIX}{safe}-{stamp}.srt")
-    bak = os.path.join(tempfile.gettempdir(), f"{SRT_PREFIX}{safe}-{stamp}-backup.srt")
+    folder = tempfile.mkdtemp(prefix=SRT_PREFIX)
+    path = os.path.join(folder, f"{SRT_PREFIX}{safe}-{stamp}.srt")
+    bak = os.path.join(folder, f"{SRT_PREFIX}{safe}-{stamp}-backup.srt")
     with open(path, "w", encoding="utf-8") as f:
         f.write(_srt(data, S, fps))
     with open(bak, "w", encoding="utf-8") as f:
