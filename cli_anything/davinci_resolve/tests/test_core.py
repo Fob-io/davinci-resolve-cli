@@ -533,9 +533,14 @@ class Item(Bridge):
                          SetEnd=lambda f, *a: self.pos.__setitem__(1, f) or True, **extra)
 
 
+def write_drt(path, fmt):
+    open(path, "w").write("drt")
+    return True
+
+
 def timeline_of(tracks):
     return Bridge(GetTrackCount=lambda t: len(tracks.get(t, [])), GetItemListInTrack=lambda t, n: tracks[t][n - 1],
-                  GetName="T")
+                  GetName="T", Export=write_drt)
 
 
 def with_timeline(tl, version="21.2.1"):
@@ -617,7 +622,7 @@ class TestMoveItems:
             return True
 
         tl = Bridge(GetTrackCount=lambda t: len(tracks.get(t, [])), GetItemListInTrack=lambda t, n: tracks[t][n - 1],
-                    GetName="T", GetEndFrame=lambda: max(x.pos[1] for x in tracks["video"][0]),
+                    GetName="T", GetStartFrame=0, GetEndFrame=lambda: max(x.pos[1] for x in tracks["video"][0]),
                     MoveItems=move or moved)
         return tl, with_timeline(tl), tracks["video"][0]
 
@@ -740,7 +745,7 @@ class TestDatabases:
         dict(GetCurrentProjectLibrary=NEW_DB, GetProjectLibraryList=[NEW_DB], SetCurrentProjectLibrary=True),
     ])
     def test_same_shape_both_generations(self, methods):
-        manager = Bridge(**methods)
+        manager = Bridge(GetCurrentProject=None, **methods)
         resolve = Bridge(GetProjectManager=manager)
         assert library.database_use(resolve, "Local Database") == {"current": OLD_DB, "databases": [OLD_DB]}
         setter = next(n for n in methods if n.startswith("Set"))
@@ -1018,8 +1023,7 @@ class EditTimeline(Bridge):
         return True
 
     def _Export(self, path, fmt):
-        open(path, "w").write("drt")
-        return True
+        return write_drt(path, fmt)
 
     def _ExportThumbnails(self, frames, options):
         return {"success": True, "columns": 1, "rows": len(frames)}
@@ -1447,7 +1451,7 @@ class TestAutomix:
     def run(self, monkeypatch, dialogs, args=(), mixes=True, extra=()):
         from cli_anything.davinci_resolve.core import edit
         keys, volume, states = [], [None], iter(dialogs)
-        clip = Clip("v", 0, 10, ("audio", 1), GetProperty=lambda *a: volume[0])
+        clip = Clip("v", 0, 10, ("audio", 1), GetProperty=lambda *a: volume[0] if a else {})
 
         def press(key):
             keys.append(key)
@@ -1482,7 +1486,7 @@ class TestAutomix:
         assert code == 1 and data["error_code"] == "no_change"
 
     def test_track_locks_the_others_and_unlocks_them(self, monkeypatch):
-        other = Clip("m", 0, 10, ("audio", 2), GetProperty=lambda *a: 0.0)
+        other = Clip("m", 0, 10, ("audio", 2), GetProperty=lambda *a: 0.0 if a else {})
         code, data, keys, tl = self.run(monkeypatch, [0, 1, 1, 0, 0], ["--track", "audio:1"], extra=[other])
         assert code == 0 and tl.locked == set(), data
 
@@ -1523,11 +1527,13 @@ class TestSilenceLoudnessCompound:
     def _clip(self, name="A"):
         clip = MagicMock()
         clip.GetName.return_value = name
+        clip.GetLinkedItems.return_value = []
         return clip
 
     def _setup(self, clip, items_after):
         resolve, _, proj = fake_resolve()
         tl = proj.GetCurrentTimeline.return_value
+        tl.GetIsTrackLocked.return_value = False
         tl.GetItemListInTrack.side_effect = [[clip], [clip], items_after]
         return resolve, tl
 

@@ -224,7 +224,7 @@ def smart_reframe_batch(resolve, timeline, track, item=None, wait=300, tries=4):
     if failed:
         raise ResolveError(f"SmartReframe failed on {failed}; {done} of {len(clips)} done",
                            code="partial_failure" if done else "reframe_failed")
-    return {"reframed": done}
+    return {"reframed": done, "failed": []}
 
 
 # ---- markers (timeline item or media-pool clip) ------------------------------
