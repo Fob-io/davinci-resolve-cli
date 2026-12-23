@@ -175,4 +175,4 @@ Every command is listed on every version; the check runs when the command runs a
 - `timeline import PATH [--name N]` (all versions; `--name` not for .drt). On 21.2.1+ Resolve by default ADAPTS THE PROJECT SETTINGS to the imported timeline: pass `--no-set-project-settings` to keep them.
 - `project databases` / `use-database` work on every version: 21.2.1 "project library" calls are used when present, else the old database calls; output keeps `DbType`/`DbName`/`IpAddress`. The mapping Local=Disk, Network=PostgreSQL is an unconfirmed assumption; `Cloud` passes through.
 - API notes for 21.2.1 (relevant to `api call`): `GetLeftOffset`/`GetRightOffset`/`SetLeftOffset`/`SetRightOffset` are now declared "only for items with media" (use `GetStart`/`GetEnd`/`SetStart`/`SetEnd` for the others); the source end frame getter is now described as the frame AFTER the last used one.
-- The 21.2.1 features come from a diff of the API stub and have not been run against a live 21.2.1.
+- Remote workstations, `item set-start|set-end`, the `by-id` lookups and `media rename-bin` have no live test yet (`item decompose` does).

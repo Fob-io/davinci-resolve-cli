@@ -6,8 +6,8 @@ Opening a gap for one more shot, copying a mix onto a new cut, adding the same c
 clipped heads and tails: by hand that is hundreds of clicks. Here each one is a single command in your terminal, which
 you or any AI agent can run.
 
-- **One command per chore.** Commands check the result, refuse unsafe moves and ask for `--yes` before deleting.
-- **Safe with several agents.** They queue for Resolve and never cut in each other's timeline
+- **One command per chore.** Commands check the result, refuse unsafe moves and ask for `--yes` before destructive edits.
+- **Safe with several agents.** Separate sessions using this CLI take turns on Resolve
   ([Green Room](#sharing-one-resolve-the-turn)).
 - **Faster than the official MCP in our test.** 15% less time and 5% less cost over 25 runs
   ([benchmark and its limits](#benchmark)).
@@ -79,8 +79,8 @@ Most commands work on any recent version. These need a newer one, and answer `un
 | 21.1 | `timeline add-transition`, `add-transitions` |
 | 21.1.2 | effects commands, `timeline insert-gap`, `move-items`, `insert-title --mode native`, `timeline remove-silence`, `item loudness` |
 | 21.2 | `timeline frames`, `timeline flatten-multicam` |
-| 21.2.1 (not tested live) | remote render workstations, precision trim (`item set-start`, `set-end`), `item decompose`, lookups by id, `media rename-bin` |
-| 21.2.2 (not tested live) | `compound` commands |
+| 21.2.1 | `item decompose`; also remote render workstations, `item set-start` and `set-end`, lookups by id, `media rename-bin` (these have no live test yet) |
+| 21.2.2 | `compound` commands (no live test yet) |
 
 `doctor` and `schema list` show what your version supports.
 
@@ -92,7 +92,7 @@ time. It is a good tool and both can be installed side by side.
 | | This CLI | Official Resolve MCP |
 |---|---|---|
 | Editing chores (gaps, crossfades, mix copy, cut audit) | one command | the agent writes a script |
-| Checking the result, confirming before deleting | built into the commands | up to each script |
+| Checking the result, confirming destructive edits | built into the commands | up to each script |
 | Undo, redo, AI Auto Mix | yes | not available |
 | Showing rendered frames to the agent | as image files | as images in the reply |
 | Where it runs | any terminal: Claude Code, Codex, cron, you | an MCP client |
@@ -103,7 +103,7 @@ command is easy to log, review and run again.
 
 ## Benchmark
 
-Same five editing tasks, five times each, with both tools: 50 runs in one session. Claude Sonnet 5.6 at medium effort,
+The same five tasks, five times each, with both tools: 50 runs in one session. Claude Sonnet 5.6 at medium effort,
 on a short test timeline. A script checked every result, and **both got all 25 runs right**.
 
 | Total of 25 runs | This CLI | Official MCP | CLI compared to MCP |
@@ -150,7 +150,8 @@ less on tasks 4 and 5. Each cell reads **CLI / MCP**, median of five runs, bette
 - The CLI's agent guide was rewritten after earlier rounds where the CLI cost more or was slower. These are the
   results of the one round run after that; tasks and checks did not change.
 - The cost difference is small: the CLI was cheaper in 4 repetitions out of 5. It was faster in all 5.
-- Task 5 is not a like-for-like comparison: only the MCP setup was allowed to run code that reads the audio.
+- Task 5 is not a like-for-like comparison: the CLI setup could only use its own commands, while the MCP setup could
+  also run any code to read the audio.
 
 ## Sharing one Resolve: the turn
 
@@ -199,7 +200,7 @@ GREEN ROOM - DaVinci Resolve
 2. #2 Client B video - subtitles (40 s)
 ```
 
-It refreshes until you press Ctrl-C and changes nothing. `turn status` prints the same once.
+It refreshes until you press Ctrl-C and changes nothing. `turn watch --once` prints it once; `turn status` gives the same facts for scripts.
 
 ### Rules
 
@@ -250,7 +251,7 @@ python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/python -m pytest cli_anything/davinci_resolve/tests/test_core.py cli_anything/davinci_resolve/tests/test_turn.py -v   # no Resolve needed
 ```
 
-After adding or changing a command, run `python scripts/gen_commands.py` to update `SKILL.md`.
+After adding or changing a command, run `.venv/bin/python scripts/gen_commands.py` to update `SKILL.md`.
 
 The end-to-end tests need a running Resolve that nobody is using. They **empty** and reuse one project,
 `cli_anything_test` in the root folder (or the one in `RESOLVE_CLI_TEST_PROJECT`, as "Folder/Name"), then reopen
