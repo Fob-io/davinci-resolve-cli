@@ -1528,6 +1528,7 @@ class TestAutomix:
         resolve._methods["GetCurrentPage"] = "edit"
         timeline._methods["SetTrackLock"] = lambda kind, n, on: (timeline.locked.add((kind, n)) if on
                                                                  else timeline.locked.discard((kind, n))) or True
+        timeline._methods["GetTrackName"] = lambda kind, n: f"{kind} {n}"
         code, data = invoke(monkeypatch, resolve, "timeline", "automix", *args)
         return code, data, keys, timeline
 
@@ -1548,6 +1549,17 @@ class TestAutomix:
         other = Clip("m", 0, 10, ("audio", 2), GetProperty=lambda *a: 0.0 if a else {})
         code, data, keys, tl = self.run(monkeypatch, [0, 1, 1, 0, 0], ["--track", "audio:1"], extra=[other])
         assert code == 0 and tl.locked == set(), data
+
+    def test_unlocks_by_name_when_auto_mix_renumbers_tracks(self):
+        from cli_anything.davinci_resolve.core import edit
+        tracks = [["Dialogue 1 Copy", False], ["Dialogue 1", False], ["Music", True], ["SFX", True]]
+        tl = MagicMock()
+        tl.GetTrackCount.return_value = len(tracks)
+        tl.GetTrackName.side_effect = lambda kind, n: tracks[n - 1][0]
+        tl.GetIsTrackLocked.side_effect = lambda kind, n: tracks[n - 1][1]
+        tl.SetTrackLock.side_effect = lambda kind, n, on: tracks[n - 1].__setitem__(1, on)
+        edit._unlock_audio(tl, edit.Counter(["SFX"]))  # SFX was locked by hand before the run
+        assert [locked for _, locked in tracks] == [False, False, False, True]
 
     def test_bad_track(self, monkeypatch):
         code, data, keys, _ = self.run(monkeypatch, [0], ["--track", "audio:9"])

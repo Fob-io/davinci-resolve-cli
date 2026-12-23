@@ -2,6 +2,7 @@
 import os
 import subprocess
 import sys
+from collections import Counter
 import time
 
 from cli_anything.davinci_resolve.core import keys
@@ -287,11 +288,23 @@ def _transitions(tl):
     return sum(_is_transition(x) for (kind, _), row in _rows(tl).items() if kind == "audio" for x in row)
 
 
+def _unlock_audio(tl, kept):
+    """Unlock every locked audio track except those in `kept` (a Counter of track names)."""
+    for n in range(1, tl.GetTrackCount("audio") + 1):
+        if tl.GetIsTrackLocked("audio", n):
+            name = tl.GetTrackName("audio", n)
+            if kept[name] > 0:
+                kept[name] -= 1
+            else:
+                tl.SetTrackLock("audio", n, False)
+
+
 def automix(resolve, wait=600, track=None):
     """AI Audio Assistant "Auto Mix" on the current timeline (Control+M), with the delivery standard
     the dialog already shows. It sets the volume of every audio clip, replacing manual ones, and adds
     Cross Fade +3 dB (2 frames) between clips of the same track. Run it right after the cut, before SFX
-    and music: later it would rewrite their levels too.
+    and music: later it would rewrite their levels too. Resolve may move clips to new "... Copy" tracks and
+    reorder the audio tracks: read the timeline again afterwards.
 
     track="audio:N" mixes only that track: the other audio tracks are locked for the run and unlocked after
     (assumes Auto Mix skips locked tracks: check the result's "clips"). A .drt of the timeline is written first.
@@ -316,6 +329,9 @@ def automix(resolve, wait=600, track=None):
     hint = restore_hint(path)
     page = resolve.GetCurrentPage()
     resolve.OpenPage("edit")
+    # by name: Auto Mix moves clips to new "... Copy" tracks and renumbers the others
+    kept = Counter(tl.GetTrackName("audio", n) for n in range(1, tl.GetTrackCount("audio") + 1)
+                   if tl.GetIsTrackLocked("audio", n))
     locked = [n for n in range(1, tl.GetTrackCount("audio") + 1)
               if only and n != only and not tl.GetIsTrackLocked("audio", n)]
     running = False
@@ -338,8 +354,8 @@ def automix(resolve, wait=600, track=None):
         # the mix can land well after the dialog is gone
         _wait(lambda: _volumes(current_timeline(resolve)) != before and not _dialogs(), min(wait, 60))
     finally:
-        for n in locked if not running else ():
-            tl.SetTrackLock("audio", n, False)
+        if locked and not running:
+            _unlock_audio(current_timeline(resolve), kept)
     after = _volumes(current_timeline(resolve))
     if page:
         resolve.OpenPage(page)
