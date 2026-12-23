@@ -63,7 +63,7 @@ xychart-beta
     title "Text the agent reads, in thousands of characters"
     x-axis ["CLI --help path", "CLI SKILL.md", "MCP tool definitions", "MCP full API stub"]
     y-axis "k chars" 0 --> 180
-    bar [5.4, 27.7, 24.5, 174]
+    bar [5.4, 27.9, 24.5, 174]
 ```
 
 - The three `--help` pages down to one command (`--help`, `timeline --help`, `timeline add-transitions --help`) are
