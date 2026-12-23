@@ -84,7 +84,7 @@ xychart-beta
 Both passed every run (25/25 each). Summed over all runs, the CLI cost 5% less, took 15% less time, made 18% fewer
 tool calls and wrote 41% fewer tokens. It read 16% more tokens (input and cache: 1.31M vs 1.13M).
 
-The gain comes from editing chores that have a dedicated command (tasks 2 and 3). For a quick read (task 1) the MCP
+The gain comes from tasks 2 and 3 (a crossfade on every cut, opening a gap). For a quick read (task 1) the MCP
 is faster and cheaper, and on tasks 4 and 5 the MCP is cheaper at about the same speed.
 
 50 headless Claude Code runs: 5 tasks × 5 repetitions × 2 setups, Sonnet 5.6 at medium effort, on a short test
