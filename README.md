@@ -201,7 +201,8 @@ GREEN ROOM - DaVinci Resolve
   again from 1 when the line is empty. Running `turn wait` again keeps the place; `--task` changes the job shown.
 - **Task:** what you wrote in `turn wait --task` becomes the task of the turn when you get it.
 - **Stay there:** the ticket lives as long as `turn wait` is running (or until you are served). Giving up
-  (`--timeout`, Ctrl-C) leaves the line. There is no booking without waiting: a free turn kept for somebody who is
+  (`--timeout`, Ctrl-C, SIGTERM) leaves the line. A wait killed with SIGKILL cannot clean up: its ticket is skipped
+  after the 60 seconds it is offered the turn. There is no booking without waiting: a free turn kept for somebody who is
   not listening would only stall the others.
 - **Leave:** `turn release` while in line answers `"left_line": true`, and the waiting `turn wait` ends with
   `wait_cancelled`. The same happens if the line is lost (damaged state file, computer asleep): run `turn wait` again.

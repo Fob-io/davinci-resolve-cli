@@ -461,6 +461,12 @@ class TestGreenRoom:
         assert ok("turn", "release") == {"released": False, "left_line": True}
         assert state()["waiting"] == [] and state()["holder"] == ME
 
+    def test_a_second_wait_giving_up_keeps_the_first_ones_ticket(self, fake, as_session):
+        ok("turn", "take")
+        self.queue(as_session, OTHER, "export")
+        assert error("turn", "wait", "--timeout", "0") == "wait_timeout"
+        assert [(w["holder"], w["ticket"]) for w in state()["waiting"]] == [(OTHER, 1)]
+
     def test_a_wait_whose_ticket_was_cancelled_ends(self, fake, as_session, monkeypatch):
         ok("turn", "take")
         as_session(OTHER)
@@ -785,3 +791,11 @@ class TestProcesses:
         marker = tmp_path / "ran"
         code, out, _ = world.cli("turn", "run", "--", sys.executable, "-c", f"open({str(marker)!r}, 'w')")
         assert code == 1 and "resolve_busy" in out and not marker.exists()
+
+    def test_a_terminated_wait_leaves_the_line(self, world):
+        assert world.cli("turn", "take")[0] == 0
+        process = world.start("turn", "wait", session=OTHER)
+        world.until(lambda: state()["waiting"])
+        process.terminate()
+        world.finish(process)
+        assert state()["waiting"] == []

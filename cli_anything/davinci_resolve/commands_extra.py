@@ -2,6 +2,7 @@
 grade versions/nodes/groups, timeline versions, presets, settings, project library, media storage,
 gallery albums and analysis. Registered onto the existing groups by `register`."""
 import json
+import signal
 import subprocess
 import time
 
@@ -1376,6 +1377,9 @@ def register_turn(cli, fail, emit):
         def joined(ticket, position, holder):
             busy = f", Resolve is with '{turn._clean(holder)}'" if holder else ""
             click.echo(f"green room: ticket {ticket}, position {position}{busy}", err=True)
+        def stopped(*_):
+            raise KeyboardInterrupt  # a killed background task leaves the line like Ctrl-C does
+        signal.signal(signal.SIGTERM, stopped)
         answer(ctx, lambda: turn.wait(timeout, task=task, joined=joined))
 
     @tg.command("watch")

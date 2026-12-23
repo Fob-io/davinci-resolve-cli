@@ -536,6 +536,7 @@ def wait(timeout=None, poll=1.0, task=None, joined=None):
     me = identity()
     began = time.time()
     ticket = None
+    created = False  # only the call that took the ticket may give it up
     try:
         while True:
             with _state() as state:
@@ -544,6 +545,7 @@ def wait(timeout=None, poll=1.0, task=None, joined=None):
                 mine = next((w for w in state["waiting"] if w.get("holder") == me["holder"]), None)
                 if ticket is None:
                     if mine is None:
+                        created = True
                         number = max((w.get("ticket") or 0 for w in state["waiting"]), default=0) + 1
                         mine = {**me, "since": began, "ticket": number}
                         state["waiting"].append(mine)
@@ -566,5 +568,6 @@ def wait(timeout=None, poll=1.0, task=None, joined=None):
                                    hint="Run turn status to see who has it")
             time.sleep(poll)
     except (ResolveError, KeyboardInterrupt):
-        _leave(me["holder"])
+        if created:
+            _leave(me["holder"])
         raise
