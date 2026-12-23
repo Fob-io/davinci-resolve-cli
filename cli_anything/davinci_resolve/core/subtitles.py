@@ -108,7 +108,7 @@ def _keep_render_settings(project):
     chosen = project.GetCurrentRenderFormatAndCodec() or {}
 
     def restore():
-        project.SetRenderSettings({"ExportVideo": True, "ExportAudio": True, "CustomName": ""})
+        project.SetRenderSettings({"ExportVideo": True, "ExportAudio": True, "CustomName": "%{Timeline Name}"})  # an empty name is refused
         if chosen.get("format") and chosen.get("codec"):
             project.SetCurrentRenderFormatAndCodec(chosen["format"], chosen["codec"])
     return restore
@@ -371,7 +371,9 @@ def _replace_subs(tl, pool, srt, wanted):
         now = _rows_of(tl)
         if _placed(now, wanted):
             return now
-    raise ResolveError(f"The subtitle track does not match the plan: {len(now)} subtitles, expected {len(wanted)}")
+    diff = next(((w, n) for n, w in zip(now, wanted) if not _placed([n], [w])), None)
+    raise ResolveError(f"The subtitle track does not match the plan: {len(now)} subtitles, expected {len(wanted)}"
+                       + (f"; the first difference is {diff[1]} instead of {diff[0]} (start, end, text)" if diff else ""))
 
 
 def apply_plan(resolve, plan):
@@ -445,6 +447,7 @@ def apply_plan(resolve, plan):
         tl.AddTrack("subtitle")
     old = [(x.GetStart(), x.GetEnd(), x.GetName()) for x in subs]
     inout = tl.GetMarkInOut()
+    resolve.OpenPage("edit")  # on Deliver an append ignores the playhead: the subtitles would land after the last clip
     try:
         try:
             now = _replace_subs(tl, pool, path, data)

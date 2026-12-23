@@ -1612,6 +1612,7 @@ class SubsTimeline(EditTimeline):
         self.saves = []
         project = Bridge(GetCurrentTimeline=self, GetTimelineCount=0, GetMediaPool=self.pool)
         self.resolve = bridge(manager=Bridge(GetCurrentProject=project, SaveProject=lambda: self.saves.append(1) or True))
+        self.resolve._methods.update(OpenPage=True)
 
     def append(self, items):
         if not self.appends.pop(0):
@@ -1643,6 +1644,7 @@ class TestSubsApplyRollback:
     def test_success_is_saved(self, monkeypatch, tmp_path):
         code, data, tl = self.run(monkeypatch, tmp_path, [True])
         assert code == 0 and data["ok"] and tl.subs() == [(0, 50, "uno due")] and tl.saves == [1], data
+        assert ("OpenPage", ("edit",)) in tl.resolve.log  # on Deliver the append would land after the last clip
 
     def test_silent_append_puts_the_old_ones_back(self, monkeypatch, tmp_path):
         code, data, tl = self.run(monkeypatch, tmp_path, [False, True])
@@ -1800,7 +1802,7 @@ class TestVoiceRenderSettings:
         calls = dict(project.log)
         assert not any("Preset" in name for name in calls)  # saving a preset makes Resolve ignore track locks afterwards
         settings = calls["SetRenderSettings"][0]
-        assert settings["ExportVideo"] is True and settings["CustomName"] == ""
+        assert settings["ExportVideo"] is True and settings["CustomName"] == "%{Timeline Name}"  # Resolve refuses the whole dict if it is empty
         assert tuple(calls["SetCurrentRenderFormatAndCodec"]) == ("mp4", "H265")
 
 

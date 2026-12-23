@@ -353,7 +353,7 @@ class TestSubtitlesE2E:
         # the audio-only settings of the voice render must not leak into the next job
         jrun("render", "add", str(tmp_path))
         job = jrun("render", "jobs")[0]
-        assert job["IsExportVideo"] and "voce" not in job["OutputFilename"], job
+        assert job["IsExportVideo"] and job["OutputFilename"].startswith("SubsCut"), job
         jrun("render", "delete", job["JobId"])
 
         # --- apply: first build, then guarded rebuild
