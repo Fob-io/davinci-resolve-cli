@@ -1196,6 +1196,18 @@ class TestFlattenAndReframe:
                             "--grade", "copy")
         assert code == 0 and got == [("a", 0), ("b", 0)] and data["flattened"] == 2, data
 
+    def test_flatten_links_video_and_audio_again(self, monkeypatch):
+        partners, linked = [], []
+        audio = Clip("au", 0, 100, ("audio", 1))
+        partners.append(audio)
+        a = Clip("a", 0, 100, linked=partners,
+                 FlattenMulticam=lambda mode: partners.clear() or True)  # Resolve drops the link here
+        tl = EditTimeline([a, audio])
+        tl._methods["SetClipsLinked"] = lambda items, on: linked.append([i.GetUniqueId() for i in items]) or True
+        code, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "flatten-multicam")
+        assert code == 0 and linked == [["a", "au"]], (linked, data)
+        assert data["relinked"] == 1 and data["unlinked_at"] == []
+
     def test_smart_reframe_retries_while_a_job_runs(self, monkeypatch):
         from cli_anything.davinci_resolve.core import titem
         monkeypatch.setattr("time.sleep", lambda s: None)
