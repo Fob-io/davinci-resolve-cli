@@ -1186,6 +1186,27 @@ class TestAddTransitionsAtCuts:
         assert code == 1 and data["error_code"] == "empty_range"
 
 
+class TestLockedScreen:
+    def test_no_key_is_sent(self, monkeypatch):
+        from cli_anything.davinci_resolve.core import keys
+        sent = []
+        monkeypatch.setattr(keys, "screen_locked", lambda: True)
+        monkeypatch.setattr(keys, "osascript", lambda *lines: sent.append(lines) or "sent")
+        with pytest.raises(ResolveError, match="screen is locked") as err:
+            keys.press(keys.UNDO_KEY)
+        assert err.value.code == "screen_locked" and sent == []
+
+    def test_automix_stops_before_touching_the_project(self, monkeypatch):
+        from cli_anything.davinci_resolve.core import keys
+        monkeypatch.setattr(keys, "screen_locked", lambda: True)
+        monkeypatch.setattr(keys.sys, "platform", "darwin")
+        tl = EditTimeline([Clip("a", 0, 100, ("audio", 1))])
+        resolve = edit_resolve(tl)
+        code, data = invoke(monkeypatch, resolve, "timeline", "automix")
+        assert code == 1 and data["error_code"] == "screen_locked", data
+        assert not tl.log, tl.log
+
+
 class TestFlattenAndReframe:
     def test_flatten_every_item_of_a_track_skipping_transitions(self, monkeypatch):
         got = []

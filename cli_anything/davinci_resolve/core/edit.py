@@ -297,6 +297,7 @@ def automix(resolve, wait=600, track=None):
     (assumes Auto Mix skips locked tracks: check the result's "clips"). A .drt of the timeline is written first.
     If the mix is still running when `wait` ends, those tracks stay locked: unlocking them would let it change them."""
     keys.require_macos("automix")
+    keys.require_unlocked("automix")
     tl = current_timeline(resolve)
     only = None
     if track is not None:

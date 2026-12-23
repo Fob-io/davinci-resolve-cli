@@ -2,6 +2,7 @@
 
 Every key goes out only while Resolve really is the frontmost app. `automix` (edit.py) and `undo`/`redo` use it.
 """
+import plistlib
 import subprocess
 import sys
 import time
@@ -17,6 +18,19 @@ REDO_KEY = 'keystroke "z" using {command down, shift down}'
 def require_macos(what):
     if sys.platform != "darwin":
         raise ResolveError(f"{what} drives the keyboard and works on macOS only", code="unsupported")
+
+
+def screen_locked():
+    """Whether this Mac shows the lock screen. System Events still names the app underneath as frontmost then."""
+    done = subprocess.run(["/usr/sbin/ioreg", "-n", "Root", "-d1", "-a"], capture_output=True, timeout=30)
+    users = plistlib.loads(done.stdout).get("IOConsoleUsers", [])
+    return any(u.get("CGSSessionScreenIsLocked") and u.get("kCGSSessionOnConsoleKey", True) for u in users)
+
+
+def require_unlocked(what):
+    if screen_locked():
+        raise ResolveError(f"The screen is locked: {what} would type into the lock screen, no key was sent",
+                           code="screen_locked", hint="Unlock the Mac and retry")
 
 
 def osascript(*lines):
@@ -36,6 +50,7 @@ def dialogs():
 
 def press(key):
     """Send a key, only if Resolve really is in front: it must never land in another app."""
+    require_unlocked("the key")
     for delay in ("0.7", "1.5"):  # the second try gives a slow window switch more time
         sent = osascript('tell application "DaVinci Resolve" to activate', f"delay {delay}",
                          'tell application "System Events"', 'if frontmost of process "Resolve" then',
