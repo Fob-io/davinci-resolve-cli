@@ -1186,6 +1186,18 @@ class TestAddTransitionsAtCuts:
         assert code == 1 and data["error_code"] == "empty_range"
 
 
+class TestReopenLast:
+    def test_bare_name_is_remembered_with_its_folder(self):
+        from cli_anything.davinci_resolve.core import project
+        at = ["Clients", "Ads"]
+        pm = Bridge(GetCurrentFolder=lambda: at[-1] if at else "", GotoParentFolder=lambda: at.pop() is not None,
+                    GotoRootFolder=lambda: at.clear() or True, OpenFolder=lambda n: at.append(n) or True,
+                    GetProjectListInCurrentFolder=lambda: ["Spot"], GetCurrentProject=None,
+                    LoadProject=lambda n: Bridge())
+        project.open_project(bridge(manager=pm), "Spot")
+        assert json.load(open(project._LAST))["path"] == "Clients/Ads/Spot" and at == ["Clients", "Ads"]
+
+
 class TestLockedScreen:
     def test_no_key_is_sent(self, monkeypatch):
         from cli_anything.davinci_resolve.core import keys
