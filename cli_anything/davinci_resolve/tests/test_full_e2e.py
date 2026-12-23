@@ -1,7 +1,8 @@
 """E2E tests: the installed CLI against the real, running DaVinci Resolve Studio.
 
-Uses (and reuses) the project "00 - Personal / cli_test", emptied at start. Never touches
-other projects. Resolve not running = failure, not skip.
+Uses (and reuses) one project, EMPTIED at start: "cli_anything_test" in the root folder, or the one named by
+RESOLVE_CLI_TEST_PROJECT ("Folder/Name"; the folder must exist). Never touches other projects.
+Resolve not running = failure, not skip.
 """
 import json
 import os
@@ -42,7 +43,7 @@ def jrun(*args):
     return json.loads(run("--json", *args).stdout)
 
 
-TEST_FOLDER, TEST_PROJECT = "00 - Personal", "cli_test"
+TEST_FOLDER, _, TEST_PROJECT = os.environ.get("RESOLVE_CLI_TEST_PROJECT", "cli_anything_test").rpartition("/")
 
 
 def _empty_project(project):
@@ -59,7 +60,7 @@ def _empty_project(project):
 
 @pytest.fixture(scope="module")
 def scratch():
-    """Reusable project '00 - Personal / cli_test': emptied at start, kept afterwards.
+    """The reusable test project: emptied at start, kept afterwards.
 
     The project and project-manager folder open before the tests are restored at the end.
     """
@@ -71,7 +72,8 @@ def scratch():
     if prev is not None and prev_name != "Untitled Project":
         pm.SaveProject()
     pm.GotoRootFolder()
-    assert pm.OpenFolder(TEST_FOLDER), f"project folder '{TEST_FOLDER}' not found"
+    for folder in filter(None, TEST_FOLDER.split("/")):
+        assert pm.OpenFolder(folder), f"project folder '{folder}' not found"
     project = pm.LoadProject(TEST_PROJECT) if TEST_PROJECT in (pm.GetProjectListInCurrentFolder() or []) else pm.CreateProject(TEST_PROJECT)
     assert project is not None
     _empty_project(project)
