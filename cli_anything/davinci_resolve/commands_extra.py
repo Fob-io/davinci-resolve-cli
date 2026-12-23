@@ -311,7 +311,8 @@ def register(cli, run, item_selector, groups):
 
         Levels are the RMS in dBFS of 10 ms windows of the SOURCE file, mixed down to mono 16 kHz: clip volume, EQ and effects
         on the timeline are not counted. One window above --threshold is enough to count as voice, so a click or a noisy
-        room hides a silence: raise --threshold for a hot microphone. A clip that cannot be measured is flagged, the rest goes on."""
+        room hides a silence: raise --threshold for a hot microphone. A clip that cannot be measured is flagged, the rest goes on.
+        A clip synced to external audio may be measured on the camera file's own sound."""
         run(ctx, audit.audit, timeline, track, threshold, min_pause)
 
     @tg.command("automix")

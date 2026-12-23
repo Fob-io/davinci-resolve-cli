@@ -151,7 +151,7 @@ git clone https://github.com/Fob-io/davinci-resolve-cli.git && cd davinci-resolv
 python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/python -m pytest cli_anything/davinci_resolve/tests/test_core.py -v    # no Resolve needed
 ```
-`test_full_e2e.py` needs a running Resolve; it only creates/deletes a scratch project `cliany_test_*`.
+E2E tests need a running Resolve with nobody using it. They EMPTY and reuse one project, `cli_anything_test` in the root folder or the one named by `RESOLVE_CLI_TEST_PROJECT` ("Folder/Name"), then reopen the project that was open.
 Run it only with Resolve idle: `CLI_ANYTHING_FORCE_INSTALLED=1 .venv/bin/python -m pytest cli_anything/davinci_resolve/tests -v -s`.
 
 ## License

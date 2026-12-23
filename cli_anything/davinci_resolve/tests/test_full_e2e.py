@@ -716,6 +716,52 @@ class TestReviewFixesE2E:
         assert jrun("timeline", "items", "--track", "video:1") == nested
 
 
+class TestEditCommandsE2E:
+    """Cut, move, duplicate, transitions, mix copy, audit, trim and a decompose with a valid map."""
+
+    def test_flow(self, scratch, tmp_path):
+        clip = tmp_path / "edit30.mp4"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=4:size=640x360:rate=30",
+                        "-f", "lavfi", "-i", "sine=duration=4", "-shortest", "-pix_fmt", "yuv420p", str(clip)], check=True)
+        jrun("media", "import", str(clip))
+        jrun("timeline", "new", "Ed")
+        jrun("timeline", "set", "Ed")
+        for at in (0, 60, 120):
+            jrun("timeline", "append", "edit30.mp4", "--track", "video:1", "--start", "20", "--frames", "60", "--at", str(at))
+
+        def spans(track):
+            return [(x["rel_start"], x["rel_start"] + x["duration"]) for x in jrun("timeline", "items", "--track", track) if x["kind"] != "transition"]
+
+        audit = jrun("timeline", "audit-cuts", "--track", "audio:1")
+        assert len(audit["clips"] if isinstance(audit, dict) else audit) == 3, audit
+        cut = jrun("timeline", "cut", "--from", "20", "--to", "40", "--backup", str(tmp_path / "cut.drt"), "--yes")
+        assert os.path.getsize(cut["backup"]) > 0
+        assert spans("video:1") == spans("audio:1") == [(0, 20), (20, 40), (40, 100), (100, 160)]
+
+        start = jrun("timeline", "info")["start_frame"]
+        assert run("--json", "timeline", "move-items", "--track", "video:1", "--item", "@110", "--to", str(start + 90), check=False).returncode == 1
+        jrun("timeline", "move-items", "--track", "video:1", "--item", "@110", "--to", str(start + 130))
+        assert spans("video:1")[-1] == spans("audio:1")[-1] == (130, 190)
+
+        jrun("timeline", "duplicate", "Ed copy")
+        jrun("timeline", "set", "Ed")
+        jrun("item", "props", "--track", "audio:1", "--item", "1", "--set", "AudioVolume=-7")
+        jrun("timeline", "copy-mix", "--from", "Ed", "--to", "Ed copy")
+        jrun("timeline", "set", "Ed copy")
+        assert jrun("item", "props", "--track", "audio:1", "--item", "1")["AudioVolume"] == -7
+        jrun("timeline", "add-transitions", "--track", "audio:1", "--duration", "2")
+        assert any(x["kind"] == "transition" for x in jrun("timeline", "items", "--track", "audio:1"))
+
+        # decompose with a valid map: the inner video ends up on the mapped track, at the same frames
+        jrun("timeline", "new", "Nest")
+        jrun("timeline", "set", "Nest")
+        jrun("timeline", "append", "Ed", "--at", "0")
+        jrun("timeline", "add-track", "video")
+        out = jrun("item", "decompose", "--track", "video:1", "--item", "1", "--move-map", "video:1=video:2", "--yes")
+        assert out["moved"] and os.path.getsize(out["backup"]) > 0
+        assert spans("video:2") == [(0, 20), (20, 40), (40, 100), (130, 190)] and spans("video:1") == [], out
+
+
 class TestStructureDumpE2E:
     """Peer request: one-call structure dump, item kinds, project open by path, hard timeout."""
 
