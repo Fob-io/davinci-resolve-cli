@@ -13,8 +13,8 @@ others wait in the [Green Room](#green-room-many-agents-one-resolve), and you ca
 It is an agent-native CLI for **DaVinci Resolve Studio**, built on the Python scripting API with the
 [CLI-Anything](https://github.com/HKUDS/CLI-Anything) harness layout (`cli_anything.davinci_resolve`). Resolve holds
 all state; the CLI is a thin layer that keeps only [who has the turn](#sharing-one-resolve-the-turn). The whole scripting API (~500 methods) stays reachable through
-`api search|describe|call`. See [`SKILL.md`](cli_anything/davinci_resolve/skills/SKILL.md) for the full command
-reference (agent-readable).
+`api search|describe|call`. Agents start from the short [`SKILL.md`](cli_anything/davinci_resolve/skills/SKILL.md) and look up details in
+[`REFERENCE.md`](cli_anything/davinci_resolve/skills/REFERENCE.md).
 
 ## Contents
 
@@ -27,7 +27,7 @@ reference (agent-readable).
 - [First run](#first-run)
 - [Sharing one Resolve: the turn](#sharing-one-resolve-the-turn)
   - [Green Room: many agents, one Resolve](#green-room-many-agents-one-resolve)
-- [Command reference](cli_anything/davinci_resolve/skills/SKILL.md)
+- [Command reference](cli_anything/davinci_resolve/skills/REFERENCE.md)
 - [Development](#development)
 - [License](#license)
 
@@ -65,40 +65,41 @@ task benchmark**; measured runs are in [Task benchmark](#task-benchmark).
 ```mermaid
 xychart-beta
     title "Text the agent reads, in thousands of characters"
-    x-axis ["CLI --help path", "CLI SKILL.md", "MCP tool definitions", "MCP full API stub"]
+    x-axis ["CLI --help path", "CLI SKILL.md", "CLI REFERENCE.md", "MCP tool definitions", "MCP full API stub"]
     y-axis "k chars" 0 --> 180
-    bar [5.4, 27.9, 24.5, 174]
+    bar [5.4, 4.4, 26.8, 24.5, 174]
 ```
 
 - The three `--help` pages down to one command (`--help`, `timeline --help`, `timeline add-transitions --help`) are
   about 5,400 characters.
-- The CLI's full reference, `SKILL.md`, is larger than the MCP's 19 tool definitions: the CLI is **not**
-  automatically lighter.
+- `SKILL.md` is the page an agent reads first. The full `REFERENCE.md` is larger than the MCP's 19 tool definitions
+  and is meant to be searched, not read whole.
 - The MCP does not need the full stub for every job: one `search_scripting_api` call can return under 1,000 characters.
 
 ### Task benchmark
 
-Both passed every run (15/15 each). The official MCP was cheaper overall and read fewer tokens (input and cache, all
-runs: 0.66M vs 1.04M). The CLI was faster and wrote less on most editing tasks.
+Both passed every run (15/15 each). Overall cost was about the same (USD 0.83 CLI, 0.86 MCP). The MCP was faster
+in total, used fewer tool calls and read fewer tokens (input and cache, all runs: 0.66M vs 0.98M). The CLI was
+cheaper and faster on the two hardest editing tasks (2 and 3).
 
-30 headless Claude Code runs: 5 tasks × 3 repetitions × 2 setups, Sonnet 5.6 at medium effort, on a short test
+Headless Claude Code runs: 5 tasks × 3 repetitions per setup, Sonnet 5.6 at medium effort, on a short test
 timeline. A script compared the timeline (or the answer) with the expected result. Medians of 3 runs, totals in the last row:
 
 | Task | Cost (USD) CLI / MCP | Time (s) CLI / MCP | Tool calls CLI / MCP | Output tokens CLI / MCP |
 |---|---|---|---|---|
-| 1. List the clips on V1 | 0.057 / **0.022** | 7.2 / **5.2** | 3 / **2** | 653 / **490** |
-| 2. Crossfade on every cut | 0.076 / **0.061** | **8.5** / 12.0 | **4** / 5 | **699** / 1364 |
-| 3. Open a gap, move everything after it | **0.068** / 0.084 | **8.0** / 15.1 | **3** / 7 | **698** / 1903 |
-| 4. Duplicate keeping only V1 and A1 | 0.073 / **0.047** | **7.2** / 8.8 | **3** / 4 | **565** / 985 |
-| 5. Silence at head and tail of each clip * | 0.096 / **0.058** | 16.1 / **14.9** | 6 / **4** | **1842** / 1943 |
-| All 15 runs, total | 1.12 / **0.86** | **150** / 172 | **59** / 69 | **14,277** / 20,617 |
+| 1. List the clips on V1 | 0.028 / **0.022** | 8.2 / **5.2** | 3 / **2** | 671 / **490** |
+| 2. Crossfade on every cut | **0.040** / 0.061 | **10.5** / 12.0 | **4** / 5 | **712** / 1364 |
+| 3. Open a gap, move everything after it | **0.055** / 0.083 | **10.8** / 15.1 | **4** / 7 | **945** / 1903 |
+| 4. Duplicate keeping only V1 and A1 | **0.046** / 0.047 | 11.6 / **8.8** | 7 / **4** | 1028 / **985** |
+| 5. Silence at head and tail of each clip * | 0.086 / **0.058** | 26.4 / **14.9** | 13 / **4** | 2768 / **1943** |
+| All 15 runs, total | **0.83** / 0.86 | 203 / **172** | 92 / **69** | **18,531** / 20,617 |
 
 ```mermaid
 xychart-beta
     title "Median time per task, seconds (lower is better)"
     x-axis ["1 CLI", "1 MCP", "2 CLI", "2 MCP", "3 CLI", "3 MCP", "4 CLI", "4 MCP", "5 CLI", "5 MCP"]
-    y-axis "seconds" 0 --> 20
-    bar [7.2, 5.2, 8.5, 12.0, 8.0, 15.1, 7.2, 8.8, 16.1, 14.9]
+    y-axis "seconds" 0 --> 30
+    bar [8.2, 5.2, 10.5, 12.0, 10.8, 15.1, 11.6, 8.8, 26.4, 14.9]
 ```
 
 ```mermaid
@@ -106,19 +107,25 @@ xychart-beta
     title "Median cost per task, US cents (lower is better)"
     x-axis ["1 CLI", "1 MCP", "2 CLI", "2 MCP", "3 CLI", "3 MCP", "4 CLI", "4 MCP", "5 CLI", "5 MCP"]
     y-axis "cents" 0 --> 12
-    bar [5.7, 2.2, 7.6, 6.1, 6.8, 8.4, 7.3, 4.7, 9.6, 5.8]
+    bar [2.8, 2.2, 4.0, 6.1, 5.5, 8.3, 4.6, 4.7, 8.6, 5.8]
 ```
+
+**What the short guide changed.** The same 15 CLI runs were done once with a single 28,000-character `SKILL.md` and
+once with the short one: cost went from USD 1.12 to 0.83, but total time went from 150 to 203 s and tool calls from
+59 to 92. The CLI itself also changed in between (the turn and its guidance were added), so the difference is not
+only the guide.
 
 Read these numbers with their limits:
 
 - One model, three repetitions, one small timeline. The tasks were chosen by this CLI's author: tasks 2–5 each have a
   dedicated CLI command, some added shortly before the test.
-- The CLI setup pointed the agent to `SKILL.md`, and all 15 CLI runs opened it (13 read it whole). That may explain part of
-  the extra input, but it was not tested. The benchmark does not measure the `--help`-only path.
+- The CLI runs are one day newer than the MCP runs, which were not repeated.
+- The CLI setup pointed the agent to `SKILL.md`; in 6 of 15 runs it also opened `REFERENCE.md`, and in all 15 it
+  used `--help`.
 - Claude Code loaded the MCP tools on demand, so the agent did not read every tool definition up front.
 - Cost is the API list price reported by Claude Code.
 - \* Task 5 is not a clean comparison: the CLI setup could only run the CLI (its attempts to run other programs were
-  denied), while the MCP setup was also allowed `run_script_unsafe` to read the audio. One of its four clips has almost
+  denied, and retrying them cost extra calls), while the MCP setup was also allowed `run_script_unsafe` to read the audio. One of its four clips has almost
   no silence, so only three really test the answer.
 
 ## Requirements
