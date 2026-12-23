@@ -1,7 +1,7 @@
 # TEST.md — cli-anything-davinci-resolve
 
 ## Plan
-- `test_core.py` (199 unit; project/media/timeline/render guards, `api` catalogue and receivers, bulk clip ops, playhead restore, stills (selection, mkdir, retry, --yes), Fusion (read-back), node graph), playhead restore): fake Resolve object. Project open/new guards (unknown, duplicate, no project, save-only-if-saved), media (missing file, unknown bin), timeline (bad marker color, failed AddMarker, bad track, unknown export format), render (missing dir, unknown preset, empty job id).
+- `test_core.py` (200 unit; project/media/timeline/render guards, `api` catalogue and receivers, bulk clip ops, playhead restore, stills (selection, mkdir, retry, --yes), Fusion (read-back), node graph), playhead restore): fake Resolve object. Project open/new guards (unknown, duplicate, no project, save-only-if-saved), media (missing file, unknown bin), timeline (bad marker color, failed AddMarker, bad track, unknown export format), render (missing dir, unknown preset, empty job id).
 - `test_full_e2e.py` (26 E2E on real Resolve; incl. `api`, bulk clip ops/playhead, and a stills + Fusion + node-graph flow on a scratch project): CLI subprocess via `_resolve_cli`.
   - Workflow "ingest to delivery": new scratch project -> setting round-trip -> nested bins -> timeline -> marker add/list/delete -> .drt export -> ffmpeg test clip -> import -> append -> render queue -> real render -> verify file exists, size, ISO-media magic.
   - They use one project, EMPTIED at start and kept afterwards: `cli_anything_test` in the root folder, or the one named by `RESOLVE_CLI_TEST_PROJECT` ("Folder/Name"). The project, folder and page open before are put back at the end.
@@ -10,23 +10,23 @@
 In-process with a fake Resolve: take / busy / reads free, expiry (also suspended while a command runs, and counted from its end), dead and reused process numbers, same session after `/clear`, release and force, `--for`, damaged `turn.json`, off switch, state folder variable, queue order, 60 s reservation, `waiting` in results, `moved_under_you` and its ways out, `--dry-run`.
 Every command: each must be in exactly one of read / `MOVES_UI` / `WRITES` / turn (`agent.py`), so **a new command fails the suite until it is sorted**; with another session holding the turn, every writing command must answer `resolve_busy` and no reading one.
 Real processes, loading a fake `DaVinciResolveScript` from a temporary folder: two sessions at once, two commands of one session, killed command, `turn run` with nested, doubly nested and parallel nested commands, killed wrapper, stale token, exit status.
-`conftest.py` gives every test its own state folder and a made-up session, and makes the real `DaVinciResolveScript` unimportable. It leaves `test_full_e2e.py` alone, which must respect the real turn. Run that suite inside one: `cli-anything-davinci-resolve turn run --task e2e -- python -m pytest …/test_full_e2e.py` (its CLI calls are then nested, so its raw API switches do not trigger `moved_under_you`, and a busy turn stops it before it starts). Not tried yet.
+`conftest.py` gives every test its own state folder and a made-up session, and makes the real `DaVinciResolveScript` unimportable. It leaves `test_full_e2e.py` alone, which must respect the real turn. Run that suite inside one: `cli-anything-davinci-resolve turn run --task e2e -- python -m pytest …/test_full_e2e.py` (its CLI calls are then nested, so its raw API switches do not trigger `moved_under_you`, and a busy turn stops it before it starts).
 
 Run: `python -m pytest cli_anything/davinci_resolve/tests/test_core.py cli_anything/davinci_resolve/tests/test_turn.py`.
 
 Checked by hand on Resolve 21.2.2 (2026-12-23), two made-up session ids on a scratch copy of a project: a write from the second session answers `resolve_busy` and reading still works; a timeline switched outside the CLI gives `moved_under_you`, and `timeline set` clears it; the same project reopened outside the CLI is not reported (unique ids are stable); a CLI write inside `turn run` does not block; `turn wait` hands the turn over and the freed turn is reserved for the waiting session.
 
-**Not verified on a real Resolve:** a long writing command holding the turn against a second session (unit only); expiry after 10 minutes; the E2E suite (not run for this change). Not verified either: that `CODEX_THREAD_ID` reaches the commands Codex runs.
+**Not verified on a real Resolve:** a long writing command holding the turn against a second session (unit only); expiry after 10 minutes; Not verified either: that `CODEX_THREAD_ID` reaches the commands Codex runs.
 
 ## Version gating and Resolve 21.2.1 (unit only)
 `test_core.py` also covers, with a fake that behaves like the scripting bridge (unknown method = None): version detection (list and string forms) at 21.1.1 / 21.2.0 / 21.2.1 / 22.0, command and option gates, the second guard for a missing method, effects gate (21.1.2), the `internal` error path, command path under `python -m`, schema `min_version`, project library / database fallback in both directions, remote workstations, render settings (never sent unless asked), precision trim and its overwrite refusal (linked items included), decompose, lookups by unique id, bin rename, `--skip-empty`, `timeline import`.
 
-Run: `python -m pytest cli_anything/davinci_resolve/tests/test_core.py` (199 passed, no Resolve needed).
+Run: `python -m pytest cli_anything/davinci_resolve/tests/test_core.py` (200 passed, no Resolve needed).
 
-**Not verified at runtime (no Resolve 21.2.1 available):** every 21.2.1 signature and return value; which class owns the remote-rendering and unique-id methods; the Local=Disk / Network=PostgreSQL mapping; whether the old database calls still exist on 21.2.1; frame units of SetStart/SetEnd; `GetClipProperty(None, {"skipEmpty": True})` over the bridge; `setProjectSettings`; `DecomposeInPlace` living on TimelineItem and the compound's unique id disappearing afterwards; the return shape of `GetItemsByUniqueIds` (list and dict handled); whether `GetRenderJobRemoteWorkstation` returns exactly what was set (the read-back is a strict match); whether linked items move to the same frame (the overlap check assumes so, e.g. L-cuts). Nothing was run live on any version. The E2E suite was not run for this change.
+**Not verified at runtime (no Resolve 21.2.1 available):** every 21.2.1 signature and return value; which class owns the remote-rendering and unique-id methods; the Local=Disk / Network=PostgreSQL mapping; whether the old database calls still exist on 21.2.1; frame units of SetStart/SetEnd; `GetClipProperty(None, {"skipEmpty": True})` over the bridge; `setProjectSettings`; `DecomposeInPlace` living on TimelineItem and the compound's unique id disappearing afterwards; the return shape of `GetItemsByUniqueIds` (list and dict handled); whether `GetRenderJobRemoteWorkstation` returns exactly what was set (the read-back is a strict match); whether linked items move to the same frame (the overlap check assumes so, e.g. L-cuts). Nothing was run live on any version.
 
 ## Results (E2E on Resolve 21.2.2.9, 2026-12-23)
-`pytest test_full_e2e.py`: **25 passed**. `TestEditCommandsE2E`, added right after, passed in a run of its own; the 26 tests have not been run together yet.
+`pytest test_full_e2e.py` inside `turn run`: **26 passed** (91 s).
 
 Artifacts of an earlier release: `.drt` 17,155 bytes; render `rendered.mov` 410,253 bytes (H.264 Master preset writes .mov).
 
@@ -53,5 +53,7 @@ Artifacts of an earlier release: `.drt` 17,155 bytes; render `rendered.mov` 410,
 | `marker add` | without `--name` always failed: Resolve refuses empty marker names (fixed) |
 
 ## Coverage notes / gaps
-- Not run on real Resolve: `timeline automix`, `keys undo|redo` in this round (the Mac was locked: they now refuse with `screen_locked`), cloud projects, the REPL loop.
+- `timeline automix` (live, screen unlocked): about 75 s on a 25-minute timeline; it moves clips to new "... Copy" tracks, renumbers the tracks and overwrites SFX and ambience levels; one `keys undo` takes the whole mix back, tracks included. `--track audio:N` changes only that track (about 15 s); tracks locked for it are unlocked by name, a lock set by hand stays. After `--track`, the top of the undo stack is the unlock entries, not the mix.
+- `keys undo|redo`: tried live, both work.
+- Not run on real Resolve: cloud projects, the REPL loop.
 - Fixes found by E2E: `project new` must save (else not listed); render needs non-empty timeline (added `timeline append`).

@@ -79,6 +79,7 @@ def scratch():
         assert pm.OpenFolder(folder), f"project folder '{folder}' not found"
     project = pm.LoadProject(TEST_PROJECT) if TEST_PROJECT in (pm.GetProjectListInCurrentFolder() or []) else pm.CreateProject(TEST_PROJECT)
     assert project is not None
+    pm.SaveProject()  # a project just created is not listed until saved
     _empty_project(project)
     resolve.OpenPage("edit")
     yield TEST_PROJECT
