@@ -367,8 +367,9 @@ def _replace_subs(tl, pool, srt, wanted):
 
 
 def apply_plan(resolve, plan):
-    """Rebuild the subtitle track; on any failure the old subtitles go back, nothing is saved and the command fails. plan: timeline, maxc, ranges [[start,end,[[text,n_words],..]],..],
-    ext_words [[word,start,end],..]|None, replace, confirmed."""
+    """Rebuild the subtitle track; on any failure the old subtitles go back, nothing is saved and the command fails.
+
+    plan: timeline, maxc, ranges [[start,end,[[text,n_words],..]],..], ext_words [[word,start,end],..]|None, replace, confirmed."""
     tl = current_timeline(resolve)
     project = current_project(resolve)
     pool = project.GetMediaPool()

@@ -1,6 +1,9 @@
 """cli-anything-davinci-resolve: command-line interface to a running DaVinci Resolve Studio."""
 import json
+import os
+import re
 import shlex
+import sys
 
 import click
 
@@ -12,6 +15,14 @@ from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, con
 from cli_anything.davinci_resolve.utils.watchdog import DEFAULT_TIMEOUT, Guard, seconds_for
 
 VERSION = "1.0.0"
+PROG = "cli-anything-davinci-resolve"
+
+# Clip names, markers and metadata come from other people's files: an escape sequence in them must not reach the terminal
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _plain(value):
+    return _CONTROL.sub(lambda m: f"\\x{ord(m[0]):02x}", str(value))
 
 
 def _pretty(data, indent=0):
@@ -19,22 +30,22 @@ def _pretty(data, indent=0):
     if isinstance(data, dict):
         for k, v in data.items():
             if isinstance(v, (dict, list)) and v:
-                click.echo(f"{pad}{k}:")
+                click.echo(_plain(f"{pad}{k}:"))
                 _pretty(v, indent + 1)
             else:
-                click.echo(f"{pad}{k}: {v}")
+                click.echo(_plain(f"{pad}{k}: {v}"))
     elif isinstance(data, list):
         for v in data:
             if isinstance(v, dict):
-                click.echo(f"{pad}- " + ", ".join(f"{k}={x}" for k, x in v.items() if not isinstance(x, (dict, list))))
+                click.echo(_plain(f"{pad}- " + ", ".join(f"{k}={x}" for k, x in v.items() if not isinstance(x, (dict, list)))))
                 for k, x in v.items():
                     if isinstance(x, (dict, list)) and x:
-                        click.echo(f"{pad}  {k}:")
+                        click.echo(_plain(f"{pad}  {k}:"))
                         _pretty(x, indent + 2)
             else:
-                click.echo(f"{pad}- {v}")
+                click.echo(_plain(f"{pad}- {v}"))
     else:
-        click.echo(f"{pad}{data}")
+        click.echo(_plain(f"{pad}{data}"))
 
 
 def _emit(ctx, data):
@@ -54,14 +65,45 @@ def _command_path(ctx):
     return " ".join(reversed(names))
 
 
-def _fail(ctx, message, code, hint=None, exit_code=1):
-    if ctx.obj["json"]:
+def _print_error(as_json, message, code, hint=None):
+    if as_json:
         click.echo(json.dumps({"error": message, "error_code": code, **({"hint": hint} if hint else {})}))
     else:
-        click.echo(f"error: {message}", err=True)
+        click.echo(_plain(f"error: {message}"), err=True)
         if hint:
-            click.echo(f"hint: {hint}", err=True)
+            click.echo(_plain(f"hint: {hint}"), err=True)
+
+
+def _fail(ctx, message, code, hint=None, exit_code=1):
+    _print_error(ctx.obj["json"], message, code, hint)
     ctx.exit(exit_code)
+
+
+class Root(click.Group):
+    """The root group, with usage errors reported like every other error: JSON under --json, and exit 1
+    (Click's own 2 means "Resolve is unreachable" here)."""
+
+    def main(self, args=None, prog_name=None, complete_var=None, standalone_mode=True, **extra):
+        if not standalone_mode:  # the REPL handles the exceptions itself
+            return super().main(args, prog_name, complete_var, standalone_mode=False, **extra)
+        args = list(sys.argv[1:] if args is None else args)
+        try:
+            code = super().main(args, prog_name, complete_var, standalone_mode=False, **extra)
+        except click.ClickException as e:
+            hint = None
+            if isinstance(e, click.UsageError) and e.ctx is not None:
+                misplaced = isinstance(e, click.NoSuchOption) and e.option_name in ("--json", "--call-timeout")
+                hint = (f"{e.option_name} goes right after {PROG}, before the command" if misplaced
+                        else f"{e.ctx.get_usage()} (--help for the options)")
+            _print_error("--json" in args, e.format_message(), "usage", hint)
+            sys.exit(1)
+        except click.exceptions.Abort:
+            _print_error("--json" in args, "Aborted", "aborted")
+            sys.exit(1)
+        except BrokenPipeError:  # the reader (| head) went away
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            sys.exit(1)
+        sys.exit(code if isinstance(code, int) else 0)
 
 
 def _run(ctx, fn, *args, offline=False, **kwargs):
@@ -84,7 +126,7 @@ def _run(ctx, fn, *args, offline=False, **kwargs):
     _emit(ctx, data)
 
 
-@click.group(invoke_without_command=True)
+@click.group(cls=Root, invoke_without_command=True)
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable JSON output.")
 @click.option("--call-timeout", type=float, default=DEFAULT_TIMEOUT, show_default=True, envvar="RESOLVE_CLI_TIMEOUT",
               help="Seconds before a command that Resolve does not answer fails with error_code=timeout (0 = never).")
@@ -343,14 +385,16 @@ def timeline_info(ctx):
 
 
 @timeline_group.command("items")
-@click.option("--type", "track_type", type=click.Choice(["video", "audio", "subtitle"]), default="video")
-@click.option("--track", default=1, show_default=True)
+@click.option("--type", "track_type", type=click.Choice(["video", "audio", "subtitle"]), help="Track type for a bare --track number (default: video).")
+@click.option("--track", default="1", show_default=True, help="Track like audio:1 (or A1), or a number together with --type.")
 @click.option("--full", is_flag=True, help="Add source clip, left/right offset, source frames, enabled.")
 @click.option("--text", is_flag=True, help="Add the text of titles (Text+).")
 @click.option("--timeline", "timeline_name", help="Read this timeline without making it current.")
 @click.pass_context
 def timeline_items(ctx, track_type, track, full, text, timeline_name):
-    """Items on a track, each with a kind: clip, still, compound, fusion_clip, nested_timeline, title, generator, adjustment, transition, subtitle."""
+    """Items on a track, each with a kind: clip, still, compound, fusion_clip, nested_timeline, title, generator, adjustment, transition, subtitle.
+
+    start/end are absolute frames; rel_start counts from the timeline start, like @FRAME, --at and marker frames."""
     _run(ctx, timeline.items, track_type, track, full, text, timeline_name)
 
 
@@ -417,10 +461,11 @@ def timeline_playhead(ctx, timecode):
 @click.option("--at", type=int, help="Timeline-relative record frame (default: end of track).")
 @click.option("--kind", type=click.Choice(["video", "audio", "both"]), help="Which streams to append (default: both, or audio on an audio track).")
 @click.option("--timeline", "timeline_name", help="Timeline NAME (default: current). A non-current timeline is switched to and back.")
+@click.option("--bin", "bin_path", help="Take the clip from this bin ('/' = root): needed when several clips share the name.")
 @click.pass_context
-def timeline_append(ctx, clip_name, track, start, end, frames, at, kind, timeline_name):
+def timeline_append(ctx, clip_name, track, start, end, frames, at, kind, timeline_name, bin_path):
     """Append a media-pool clip (by name) to a timeline, optionally a range, on a track, at a position."""
-    _run(ctx, timeline.append_clip, clip_name, track, start, end, frames, at, kind, timeline_name)
+    _run(ctx, timeline.append_clip, clip_name, track, start, end, frames, at, kind, timeline_name, bin_path)
 
 
 @timeline_group.command("export")
@@ -491,7 +536,7 @@ def subs_list(ctx):
 
 
 @subs_group.command("export-voice")
-@click.option("--track", default=1, show_default=True, help="Audio track with the voice.")
+@click.option("--track", type=commands_extra.TrackNumber("audio"), default=1, show_default=True, help="Audio track with the voice (1 or audio:1).")
 @click.option("--out", help="WAV path (default: temp bsd-voce.wav).")
 @click.option("--method", type=click.Choice(["auto", "files", "render"]), default="auto", show_default=True,
               help="files = ffmpeg on source clips; render = render the track from Resolve (multicam/compound).")
@@ -512,7 +557,7 @@ def subs_transcribe(ctx, wav, model):
 
 @subs_group.command("generate")
 @click.option("--max-chars", type=int, default=20, show_default=True)
-@click.option("--voice-track", type=int, default=1, show_default=True)
+@click.option("--voice-track", type=commands_extra.TrackNumber("audio"), default=1, show_default=True)
 @click.pass_context
 def subs_generate(ctx, max_chars, voice_track):
     """Resolve's internal auto-captions (fallback). Other audio tracks are muted meanwhile."""
@@ -530,9 +575,13 @@ def subs_generate_status(ctx):
 @click.argument("plan", type=click.Path(exists=True, dir_okay=False))
 @click.pass_context
 def subs_apply(ctx, plan):
-    """Rebuild the whole subtitle track from a JSON PLAN (timeline, maxc, ranges, ext_words, replace, confirmed)."""
-    with open(plan, encoding="utf-8") as f:
-        data = json.load(f)
+    """Rebuild the whole subtitle track from a JSON PLAN (timeline, maxc, ranges, ext_words, replace, confirmed).
+
+    If the track does not end up as planned the old subtitles are put back, nothing is saved and it exits 1."""
+    with open(plan, "rb") as f:
+        data = commands_extra.json_arg(f.read(), "PLAN")
+    if not isinstance(data, dict) or not isinstance(data.get("ranges"), list):
+        raise click.BadParameter('PLAN must be a JSON object with a "ranges" list')
     _run(ctx, subtitles.apply_plan, data)
 
 
@@ -557,13 +606,6 @@ def subs_cleanup(ctx, yes):
 @cli.group("render")
 def render_group():
     """Render presets and queue."""
-
-
-@render_group.command("presets")
-@click.pass_context
-def render_presets(ctx):
-    """Available render presets."""
-    _run(ctx, render.presets)
 
 
 @render_group.command("add")
@@ -696,10 +738,10 @@ def color_nodes(ctx, timeline, track, item, layer):
 @click.option("--timeline", default=None, help="Timeline name (default: current).")
 @click.option("--src-track", required=True, help="Source track, e.g. video:3.")
 @click.option("--dst-track", required=True, help="Destination track, e.g. video:1.")
-@click.option("--src-item", type=int, default=None, help="1-based source item; omit to match by media file name.")
-@click.option("--dst-item", "dst_items", type=int, multiple=True, help="Destination item (repeatable); default all.")
+@click.option("--src-item", type=commands_extra.ItemParam(), default=None, help="Source item, N or @FRAME; omit to match by media file name.")
+@click.option("--dst-item", "dst_items", type=commands_extra.ItemParam(), multiple=True, help="Destination item, N or @FRAME (repeatable); default all.")
 @click.option("--clip-color", default=None, help="Only destinations with this clip color (e.g. Lime).")
-@click.option("--src-from", type=int, default=0, show_default=True, help="Match sources starting at/after this frame.")
+@click.option("--src-from", type=int, default=0, show_default=True, help="Match sources starting at/after this absolute frame ('start' in timeline items).")
 @click.option("--overwrite", is_flag=True, help="Also replace destinations that already have a grade (>1 node).")
 @click.option("--version", default=None, help="Save the current destination grade as this version first.")
 @click.option("--dry-run", is_flag=True, help="Show what would be copied, change nothing.")
@@ -714,7 +756,7 @@ def color_copy_grade(ctx, timeline, src_track, dst_track, src_item, dst_items, c
 @click.argument("path", type=click.Path())
 @click.option("--timeline", default=None)
 @click.option("--track", required=True, help="Track, e.g. video:1.")
-@click.option("--item", "items", type=int, multiple=True, help="Item (repeatable); default whole track.")
+@click.option("--item", "items", type=commands_extra.ItemParam(), multiple=True, help="Item, N or @FRAME (repeatable); default whole track.")
 @click.option("--mode", type=click.IntRange(0, 2), default=0, show_default=True, help="0 no keyframes, 1 source TC, 2 start frames.")
 @click.option("--overwrite", is_flag=True, help="Also replace items that already have a grade (>1 node).")
 @click.pass_context
@@ -827,22 +869,19 @@ def api_describe(ctx, symbol):
 @click.option("--args", "args_json", default="[]", help='JSON array of arguments. Refs: {"$clip": name}, {"$timeline": name}, {"$bin": path}, {"$const": "EXPORT_DRT"}.')
 @click.option("--timeline", help="Timeline name for Timeline/TimelineItem (default: current).")
 @click.option("--track", help="Track like video:1 (TimelineItem).")
-@click.option("--item", type=int, help="1-based item position on the track (TimelineItem).")
+@click.option("--item", type=commands_extra.ItemParam(), help="Item on the track, N or @FRAME (TimelineItem).")
 @click.option("--clip", help="Media-pool clip name (MediaPoolItem).")
-@click.option("--bin", "bin_path", help="Bin path like Footage/Day1 (Folder).")
+@click.option("--bin", "bin_path", help="Bin path like Footage/Day1 (Folder; with --clip: where the clip is).")
 @click.option("--album", help="Still album name (GalleryStillAlbum; default: current).")
 @click.option("--layer", type=int, help="Node-graph layer (Graph, default 1; uses --timeline/--track/--item).")
-@click.option("--yes", is_flag=True, help="Confirm a destructive method (Delete*, Remove*, Close*, Quit, Clear*).")
+@click.option("--yes", is_flag=True, help="Confirm a destructive method ('destructive' in api describe).")
 @click.pass_context
 def api_call(ctx, symbol, args_json, timeline, track, item, clip, bin_path, album, layer, yes):
     """Call Class.Method on the object chosen by the selector options.
 
     Example: api call Timeline.AddMarker --args '[100, "Red", "fix", "", 1]'
     """
-    try:
-        args = json.loads(args_json)
-    except json.JSONDecodeError as e:
-        ctx.fail(f"--args is not valid JSON: {e}")
+    args = commands_extra.json_arg(args_json, "--args")
     sel = {"timeline": timeline, "track": track, "item": item, "clip": clip, "bin": bin_path, "album": album, "layer": layer}
     _run(ctx, core_api.call, symbol, args, sel, yes=yes)
 
@@ -889,7 +928,7 @@ def repl(ctx):
 
 
 def main():
-    cli(obj={})
+    cli(obj={}, prog_name=PROG)
 
 
 if __name__ == "__main__":

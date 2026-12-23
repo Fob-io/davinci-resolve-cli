@@ -24,8 +24,31 @@ def _kv(pairs):
     return out
 
 
+def json_arg(raw, what):
+    try:
+        return json.loads(raw)
+    except ValueError as e:  # also text that is not UTF-8
+        raise click.BadParameter(f"{what} is not valid JSON: {e}")
+
+
 def _yes(fn):
     return click.option("--yes", is_flag=True, help="Confirm the destructive action.")(fn)
+
+
+class TrackNumber(click.ParamType):
+    """A track of a type the command fixes: 2, video:2 or V2, all giving 2."""
+    name = "track"
+
+    def __init__(self, kind):
+        self.kind = kind
+
+    def convert(self, value, param, ctx):
+        if isinstance(value, int):
+            return value
+        try:
+            return timeline_core.parse_track(value, (self.kind,), self.kind)[1]
+        except ResolveError as e:
+            self.fail(str(e), param, ctx)
 
 
 class ItemParam(click.ParamType):
@@ -169,7 +192,7 @@ def register(cli, run, item_selector, groups):
 
     @tg.command("insert-title")
     @click.argument("name")
-    @click.option("--track", type=int, default=1, show_default=True, help="Video track number.")
+    @click.option("--track", type=TrackNumber("video"), default=1, show_default=True, help="Video track (2 or video:2).")
     @click.option("--at", type=int, default=0, show_default=True, help="Timeline-relative start frame.")
     @click.option("--duration", type=int, help="Length in frames (default 150).")
     @click.option("--kind", type=click.Choice(["fusion-title", "title", "generator", "fusion-generator"]), default="fusion-title", show_default=True)
@@ -200,7 +223,7 @@ def register(cli, run, item_selector, groups):
 
     @tg.command("remove-silence")
     @click.option("--track", required=True, help="Audio track like audio:1.")
-    @click.option("--item", type=int, required=True, help="1-based item on the track.")
+    @click.option("--item", type=ItemParam(), required=True, help="Item on the track, N or @FRAME.")
     @click.option("--timeline", help="Timeline name (default: current).")
     @click.option("--threshold", type=float, default=-25.0, show_default=True, help="Silence level in dB (-100 to 10).")
     @click.option("--min-frames", type=click.IntRange(min=1), help="Shortest silence to remove, in frames (default: one second).")
@@ -284,7 +307,11 @@ def register(cli, run, item_selector, groups):
     @click.option("--min-pause", type=float, default=0.5, show_default=True, help="Seconds of inner silence to report.")
     @click.pass_context
     def _(ctx, timeline, track, threshold, min_pause):
-        """Heads, tails and inner pauses of each spoken clip, measured on the source audio (needs ffmpeg). Read-only."""
+        """Heads, tails and inner pauses of each spoken clip. Read-only, needs ffmpeg.
+
+        Levels are the RMS in dBFS of 10 ms windows of the SOURCE file, mixed down to mono 16 kHz: clip volume, EQ and effects
+        on the timeline are not counted. One window above --threshold is enough to count as voice, so a click or a noisy
+        room hides a silence: raise --threshold for a hot microphone. A clip that cannot be measured is flagged, the rest goes on."""
         run(ctx, audit.audit, timeline, track, threshold, min_pause)
 
     @tg.command("automix")
@@ -311,7 +338,7 @@ def register(cli, run, item_selector, groups):
 
     @tg.command("fusion-clip")
     @click.option("--track", default="video:1", show_default=True, help="Track like video:1.")
-    @click.option("--item", "items", type=int, multiple=True, required=True, help="1-based item (repeatable).")
+    @click.option("--item", "items", type=ItemParam(), multiple=True, required=True, help="Item, N or @FRAME (repeatable).")
     @click.pass_context
     def _(ctx, track, items):
         """Turn the given items into one Fusion clip (CreateFusionClip)."""
@@ -396,27 +423,28 @@ def register(cli, run, item_selector, groups):
     @click.option("--at", type=click.IntRange(min=0), required=True, help="Timeline-relative frame where the space opens.")
     @click.option("--frames", type=click.IntRange(min=1), required=True)
     @click.option("--exclude", multiple=True, metavar="audio:N", help="Track that stays put (repeatable), e.g. the music.")
+    @click.option("--backup", type=click.Path(), help="Where to write the .drt backup (default: ~/.cli-anything-davinci-resolve/backups).")
     @_yes
     @click.pass_context
-    def _(ctx, timeline, at, frames, exclude, yes):
-        """Open empty space: items from --at on move right (last first, count checked), markers follow."""
-        run(ctx, timeline_core.insert_gap, at, frames, exclude, timeline, yes)
+    def _(ctx, timeline, at, frames, exclude, backup, yes):
+        """Open empty space: items from --at on, subtitles included, move right (last first, count checked), markers follow."""
+        run(ctx, timeline_core.insert_gap, at, frames, exclude, timeline, yes, backup)
 
     @tg.command("move-items")
     @click.option("--track", default="video:1", show_default=True, help="Track like video:1.")
-    @click.option("--item", "items", type=int, multiple=True, required=True, help="1-based item (repeatable).")
-    @click.option("--to", "to", type=int, required=True, help="New start of the leftmost item, as in 'timeline items'.")
-    @click.option("--to-track", type=int, help="Move the selected items to this track of the same type.")
+    @click.option("--item", "items", type=ItemParam(), multiple=True, required=True, help="Item, N or @FRAME (repeatable).")
+    @click.option("--to", "to", type=int, required=True, help="New start of the leftmost item: absolute frame, like 'start' in timeline items.")
+    @click.option("--to-track", help="Move the selected items to this track of the same type (2 or video:2).")
     @click.option("--timeline", "timeline_name", help="Timeline name (default: current).")
     @click.pass_context
     def _(ctx, track, items, to, to_track, timeline_name):
-        """Move clips and their linked items; refuses taken destinations. Markers and subtitles stay put."""
+        """Move clips and their linked items; refuses taken destinations. Markers and unlinked subtitles stay put."""
         run(ctx, timeline.move_items, track, list(items), to, to_track, timeline_name)
 
     @tg.command("delete-clips")
     @click.option("--track", required=True, help="Track like video:1.")
-    @click.option("--item", "items", type=int, multiple=True, required=True, help="1-based item (repeatable).")
-    @click.option("--ripple", is_flag=True)
+    @click.option("--item", "items", type=ItemParam(), multiple=True, required=True, help="Item, N or @FRAME (repeatable). Transitions count as items.")
+    @click.option("--ripple", is_flag=True, help="Close the gap.")
     @_yes
     @click.pass_context
     def _(ctx, track, items, ripple, yes):
@@ -445,7 +473,7 @@ def register(cli, run, item_selector, groups):
     @click.pass_context
     def _(ctx, timeline, track, item, new):
         """Read or set the retime speed."""
-        run(ctx, titem.speed, timeline, track, item, json.loads(new) if new else None)
+        run(ctx, titem.speed, timeline, track, item, json_arg(new, "--set") if new else None)
 
     @ig.command("enable")
     @sel
@@ -456,7 +484,7 @@ def register(cli, run, item_selector, groups):
         run(ctx, titem.enable, timeline, track, item, not off)
 
     def trim_command(edge):
-        @ig.command(f"set-{edge}", help=f"Move the item's {edge} to FRAME (as reported by 'timeline items'). Resolve 21.2.1+.")
+        @ig.command(f"set-{edge}", help=f"Move the item's {edge} to FRAME (absolute, like '{edge}' in timeline items). Resolve 21.2.1+.")
         @sel
         @click.argument("frame", type=float)
         @click.option("--subframe", is_flag=True, help="Allow a fractional FRAME (subframePrecision).")
@@ -1019,13 +1047,12 @@ def register(cli, run, item_selector, groups):
 
     for action in ("load", "save", "update", "delete", "export", "import"):
         def make_layout(action=action):
-            @lg.command(action)
+            @lg.command(action, help=f"{action.capitalize()} layout preset NAME.")
             @click.argument("name")
             @click.option("--path", type=click.Path(), help="File for export/import.")
             @click.option("--yes", is_flag=True, help="Confirm (needed for delete).")
             def cmd(name, path, yes):
                 run(click.get_current_context(), presets.layout_do, action, name, path, yes)
-            cmd.__doc__ = f"{action.capitalize()} layout preset NAME."
         make_layout()
 
     # ---- project library: folders, databases, import/export -------------------------------
@@ -1260,13 +1287,12 @@ def register_keys(cli, run):
 
     for name, fn, key in (("undo", keys.undo, "Cmd+Z"), ("redo", keys.redo, "Cmd+Shift+Z")):
         def make(name=name, fn=fn, key=key):
-            @kg.command(name)
+            @kg.command(name, help=f"{key} in Resolve, N times. It also {name}es actions made by hand in the UI, and some changes made "
+                                   "through the API may not be on the undo stack: check the timeline after. Refuses when there is "
+                                   f"nothing to {name}.")
             @click.option("--steps", type=click.IntRange(min=1, max=50), default=1, show_default=True)
-            @click.option("--dry-run", is_flag=True, help="Only read the Edit menu entry: say what would happen.")
+            @click.option("--dry-run", is_flag=True, help="Only read Edit > History: say what would happen.")
             @click.pass_context
             def _(ctx, steps, dry_run):
                 run(ctx, fn, steps, dry_run)
-            _.__doc__ = (f"{key} in Resolve, N times. It also {name}s Fabio's manual actions, and some changes made through the "
-                         "API may not be on the undo stack: check the timeline after. Refuses when the Edit menu entry is disabled.")
-            return _
         make()

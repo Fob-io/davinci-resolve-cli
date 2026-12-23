@@ -288,7 +288,12 @@ def _track_rows(tl, track_type, track, full, text):
     return [_item_row(i, full, track_type, listed, text, base) for i in listed]
 
 
-def items(resolve, track_type="video", track=1, full=False, text=False, timeline_name=None):
+def items(resolve, track_type=None, track=1, full=False, text=False, timeline_name=None):
+    """`track` is a number of type `track_type` (default video) or a label like "audio:1"."""
+    kind, track = parse_track(track, default_kind=track_type or "video")
+    if track_type not in (None, kind):
+        raise ResolveError(f"--type {track_type} and --track {kind}:{track} disagree: pass only the track", code="bad_track")
+    track_type = kind
     tl = find_timeline(current_project(resolve), timeline_name) if timeline_name else current_timeline(resolve)
     if not 1 <= track <= tl.GetTrackCount(track_type):
         raise ResolveError(f"No {track_type} track {track}")
@@ -472,8 +477,10 @@ def move_items(resolve, track, items, to, to_track=None, timeline_name=None):
     wanted = {x.GetUniqueId() for x in chosen}
     linked = {y.GetUniqueId() for x in chosen for y in (x.GetLinkedItems() or [])}
     kind, index = parse_track(track)
-    if to_track is not None and not 1 <= to_track <= tl.GetTrackCount(kind):
-        raise ResolveError(f"No track {kind}:{to_track} (add it with 'timeline add-track')")
+    if to_track is not None:
+        _, to_track = parse_track(to_track, (kind,), kind)
+        if to_track > tl.GetTrackCount(kind):
+            raise ResolveError(f"No track {kind}:{to_track} (add it with 'timeline add-track')", code="bad_track")
     delta = to - min(x.GetStart() for x in chosen)
 
     rows = _rows(tl)

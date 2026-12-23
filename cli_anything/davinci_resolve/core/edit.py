@@ -80,11 +80,17 @@ def cut(resolve, start, end, yes=False, backup=None):
     if locked:
         raise ResolveError(f"Locked tracks would fall out of sync: {locked}", code="track_locked",
                            hint="Unlock them (timeline track-lock) and retry")
-    crossed = [f"{t}:{n} '{x.GetName()}' ({x.GetStart() - base:g}-{x.GetEnd() - base:g})" for (t, n), row in rows.items()
-               for x in row if any(x.GetStart() < f < x.GetEnd() for f in (a, b)) and _is_transition(x)]
+    crossed = {}  # track: [(item number, transition)]
+    for (t, n), row in rows.items():
+        for i, x in enumerate(row, 1):
+            if any(x.GetStart() < f < x.GetEnd() for f in (a, b)) and _is_transition(x):
+                crossed.setdefault(f"{t}:{n}", []).append((i, x))
     if crossed:
-        raise ResolveError(f"The cut would go through a transition: {crossed}", code="inside_transition",
-                           hint="Move --from/--to outside it, or delete the transition first")
+        named = [f"{label} '{x.GetName()}' ({x.GetStart() - base:g}-{x.GetEnd() - base:g})" for label, found in crossed.items() for _, x in found]
+        delete = "; ".join(f"timeline delete-clips --track {label} " + " ".join(f"--item {i}" for i, _ in found) + " --yes"
+                           for label, found in crossed.items())
+        raise ResolveError(f"The cut would go through a transition: {named}", code="inside_transition",
+                           hint=f"Move --from/--to outside it, or delete it first: {delete}")
     before = _spans(rows)
     if not any(s < b and e > a for row in before.values() for s, e, _ in row):
         raise ResolveError(f"Nothing on any track between {start} and {end}", code="empty_range")
