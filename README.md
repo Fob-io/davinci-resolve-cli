@@ -7,6 +7,9 @@ happened. This CLI turns those chores into single commands with `--json` output 
 moves, and ask for `--yes` before destructive ones. What the API cannot do at all (undo/redo, AI Auto Mix) is driven
 by keystrokes on macOS.
 
+**Run several agents on one Resolve.** They take turns instead of cutting in each other's timeline: one works, the
+others wait in the [Green Room](#green-room-many-agents-one-resolve), and you can watch who is on.
+
 It is an agent-native CLI for **DaVinci Resolve Studio**, built on the Python scripting API with the
 [CLI-Anything](https://github.com/HKUDS/CLI-Anything) harness layout (`cli_anything.davinci_resolve`). Resolve holds
 all state; the CLI is a thin layer that keeps only [who has the turn](#sharing-one-resolve-the-turn). The whole scripting API (~500 methods) stays reachable through
@@ -23,6 +26,7 @@ reference (agent-readable).
 - [Install](#install-any-mac)
 - [First run](#first-run)
 - [Sharing one Resolve: the turn](#sharing-one-resolve-the-turn)
+  - [Green Room: many agents, one Resolve](#green-room-many-agents-one-resolve)
 - [Command reference](cli_anything/davinci_resolve/skills/SKILL.md)
 - [Development](#development)
 - [License](#license)
@@ -148,6 +152,33 @@ Optional subtitle features need `stable_whisper` (checked by `doctor`).
 
 ## Sharing one Resolve: the turn
 
+### Green Room: many agents, one Resolve
+You ask one agent for subtitles and another for a colour pass. Both talk to the same Resolve, which has a single
+current timeline: without rules, one of them ends up writing into the other's cut.
+
+The Green Room is the backstage of this CLI:
+
+- **One on stage.** The first agent that writes gets the turn. Everybody can still read.
+- **A ticket for the others.** A second writer is refused before anything is touched, takes a number and waits.
+  First in, first served, and it is woken when Resolve is free.
+- **A screen for you.** `turn watch` shows who has Resolve, for what job, and who is next.
+
+Nothing to set up and no server: it is on by default, a small state file on your Mac. It is a queue between agents
+that use this CLI, not a lock on Resolve itself (see [Limits](#limits)).
+
+A real run with two agents, one adding red markers and one blue ones:
+
+```
+GREEN ROOM - DaVinci Resolve
+
+🔴 claude demo-agent-A
+   marker rossi
+   cli_anything_test / Ed
+   for 1 s, last command 1 s ago
+
+1. #1 claude demo-agent-B - marker blu (1 s)
+```
+
 Resolve has one current project and one current timeline for the whole computer. If one session switches timeline
 while another is cutting, the second one cuts in the wrong place. So when several agents, scripts or people use the
 CLI, only one of them at a time may change anything: the one that has **the turn**. There is one turn for the whole app.
@@ -176,9 +207,7 @@ Another session trying to write gets exit status 1, and nothing is done:
 
 `turn status` shows who has the turn, for what, since when, and who is waiting.
 
-### Green Room: tickets and the line
-The Green Room is where the other sessions wait to go on.
-
+### Tickets and the line
 ```bash
 cli-anything-davinci-resolve turn wait --task "subtitles"   # an agent runs this in the background
 # green room: ticket 2, position 2, Resolve is with 'Second cut review'
