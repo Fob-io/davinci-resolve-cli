@@ -10,7 +10,7 @@ import click
 from cli_anything.davinci_resolve.core import api as core_api
 from cli_anything.davinci_resolve import agent, commands_extra
 from cli_anything.davinci_resolve.core import color, fusion, media, project, render, stills, subtitles, timeline
-from cli_anything.davinci_resolve.utils import versions
+from cli_anything.davinci_resolve.utils import turn, versions
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, connect
 from cli_anything.davinci_resolve.utils.watchdog import DEFAULT_TIMEOUT, Guard, seconds_for
 
@@ -110,19 +110,32 @@ def _run(ctx, fn, *args, offline=False, **kwargs):
     """Call core function (connecting to Resolve unless offline), print result as JSON or text."""
     command = _command_path(ctx)
     try:
-        with Guard(seconds_for(command, ctx.obj.get("call_timeout", DEFAULT_TIMEOUT)), command, ctx.obj["json"]):
+        # The gate comes first and the timeout guard second: waiting for another command is not Resolve hanging.
+        with turn.Gate(command, agent.needs_turn(command, ctx.params)) as gate, \
+                Guard(seconds_for(command, ctx.obj.get("call_timeout", DEFAULT_TIMEOUT)), command, ctx.obj["json"]):
             if offline:
                 data = fn(*args, **kwargs)
             else:
                 resolve = connect()
                 versions.check_command(resolve, command)
-                data = fn(resolve, *args, **kwargs)
+                gate.check(resolve)
+                succeeded = False
+                try:
+                    data = fn(resolve, *args, **kwargs)
+                    succeeded = True
+                finally:
+                    gate.remember(resolve, succeeded)
+        waiting = turn.waiting_for_me()
     except ResolveError as e:
         _fail(ctx, str(e), e.code, e.hint, e.exit_code)
     except (click.ClickException, click.exceptions.Exit, click.exceptions.Abort):
         raise
     except Exception as e:  # noqa: BLE001 - never a traceback: agents read the error object
         _fail(ctx, f"{type(e).__name__}: {e}", "internal")
+    if waiting and isinstance(data, dict):
+        data = {**data, "waiting": waiting}
+    elif waiting:  # a list result keeps its shape
+        click.echo(_plain("waiting for the turn: " + ", ".join(w["title"] for w in waiting)), err=True)
     _emit(ctx, data)
 
 
@@ -894,6 +907,7 @@ commands_extra.register(cli, _run, _item_selector, {
 commands_extra.register_compound(cli, _run, _item_selector)
 commands_extra.register_keys(cli, _run)
 agent.register(cli, _run, _emit)
+commands_extra.register_turn(cli, _fail, _emit)  # after the generic --dry-run: the turn commands have none
 
 
 @cli.command(hidden=True)

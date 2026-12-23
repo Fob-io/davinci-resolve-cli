@@ -2,12 +2,15 @@
 grade versions/nodes/groups, timeline versions, presets, settings, project library, media storage,
 gallery albums and analysis. Registered onto the existing groups by `register`."""
 import json
+import subprocess
 
 import click
 
 from cli_anything.davinci_resolve.core import audit, keys, color, compound, edit, effects, fusion, library, media, presets, render, timeline, titem
 from cli_anything.davinci_resolve.core import timeline as timeline_core
-from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError
+from cli_anything.davinci_resolve.utils import turn
+from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, connect
+from cli_anything.davinci_resolve.utils.watchdog import DEFAULT_TIMEOUT, Guard, seconds_for
 
 
 def _kv(pairs):
@@ -1297,3 +1300,98 @@ def register_keys(cli, run):
             def _(ctx, steps, dry_run):
                 run(ctx, fn, steps, dry_run)
         make()
+
+
+def register_turn(cli, fail, emit):
+    """`turn`: the traffic light for sessions sharing one Resolve. These do not go through `run`: status, wait and
+    release must work while Resolve is closed or busy."""
+
+    def answer(ctx, fn, *args):
+        try:
+            data = fn(*args)
+        except ResolveError as e:
+            return fail(ctx, str(e), e.code, e.hint, e.exit_code)
+        except OSError as e:
+            return fail(ctx, f"{type(e).__name__}: {e}", "internal")
+        emit(ctx, data)
+
+    def reach(ctx, fn):
+        """fn(resolve), or None if Resolve is closed. Best effort, under the usual timeout."""
+        with Guard(seconds_for("status", ctx.obj.get("call_timeout", DEFAULT_TIMEOUT)), "turn", ctx.obj["json"]):
+            try:
+                resolve = connect()
+            except ResolveError:
+                return None
+            return fn(resolve)
+
+    @cli.group("turn")
+    def tg():
+        """Who may change Resolve right now, when several sessions share it."""
+
+    @tg.command("status")
+    @click.pass_context
+    def turn_status(ctx):
+        """Who has the turn, for what, since when, and who is waiting."""
+        answer(ctx, turn.status)
+
+    @tg.command("take")
+    @click.option("--task", help="The job you are doing, shown to the sessions you block.")
+    @click.option("--for", "minutes", type=click.FloatRange(min=1, max=720),
+                  help="Keep it for this many minutes even without commands (e.g. while the user works by hand).")
+    @click.pass_context
+    def turn_take(ctx, task, minutes):
+        """Take the turn and accept what is open in Resolve now. This is also the answer to moved_under_you."""
+        def take():
+            if not turn.enabled():
+                return {"turn": "off", "note": "nothing is blocked"}
+            result = turn.take(task, minutes)
+            snap = reach(ctx, turn.snapshot)
+            if snap:
+                turn.record(snap)
+                result.update({k: (snap[k] or {}).get("name") for k in ("project", "timeline")})
+            return result
+        answer(ctx, take)
+
+    @tg.command("release")
+    @click.option("--force", is_flag=True, help="Take the turn away from another session (only if the user asks).")
+    @click.option("--yes", is_flag=True, help="Confirm --force.")
+    @click.pass_context
+    def turn_release(ctx, force, yes):
+        """Give the turn back. Do it as soon as your job in Resolve is done."""
+        def release():
+            if force and not yes:
+                raise ResolveError("--force takes the turn away from another session. Add --yes, only if the user asked")
+            return turn.release(force)
+        answer(ctx, release)
+
+    @tg.command("wait")
+    @click.option("--timeout", type=click.FloatRange(min=0), help="Give up after this many seconds (default: never).")
+    @click.pass_context
+    def turn_wait(ctx, timeout):
+        """Join the line and block until it is your turn. Run it in the background and carry on when it ends."""
+        answer(ctx, turn.wait, timeout)
+
+    @tg.command("run", context_settings={"ignore_unknown_options": True})
+    @click.option("--task", help="The job you are doing, shown to the sessions you block.")
+    @click.argument("command", nargs=-1, required=True, type=click.UNPROCESSED)
+    @click.pass_context
+    def turn_run(ctx, task, command):
+        """Run COMMAND (after --) holding the turn: for scripts that drive Resolve's API themselves.
+
+        CLI commands started by it are recognised and do not wait for it. Exit status is COMMAND's."""
+        try:
+            with turn.Gate("turn run") as gate:
+                if task is not None:
+                    turn.label(task)
+                reach(ctx, gate.check)
+                try:
+                    code = subprocess.run(list(command), env=gate.env(),
+                                          pass_fds=() if gate.fd is None else (gate.fd,)).returncode
+                except OSError as e:
+                    raise ResolveError(f"Cannot run '{command[0]}': {e}", code="not_found")
+                reach(ctx, lambda resolve: gate.remember(resolve, code == 0))
+        except ResolveError as e:
+            return fail(ctx, str(e), e.code, e.hint, e.exit_code)
+        except OSError as e:
+            return fail(ctx, f"{type(e).__name__}: {e}", "internal")
+        ctx.exit(code if code >= 0 else 128 - code)

@@ -5,7 +5,17 @@ description: "Drive DaVinci Resolve Studio from the shell: projects, media pool 
 
 # cli-anything-davinci-resolve
 
-Thin CLI over the Resolve scripting API. Resolve holds all state; the CLI is stateless.
+Thin CLI over the Resolve scripting API. Resolve holds all state; the CLI only keeps who has the turn (below).
+
+## Sharing Resolve with other sessions (read before changing anything)
+One Resolve, one current timeline: only the session with **the turn** may write. The first write takes it.
+- At the start of a job: `turn take --task "what you are doing"`, **then open your project and timeline** (`project open`, `timeline set`), even if they look open already.
+- At the end, or before a long pause without Resolve: `turn release`. When results show `"waiting"`, release at the first safe point.
+- `error_code: "resolve_busy"`: nothing was done. Run `turn wait` in the background and continue when it ends (you then have 60 s for your first command); reading commands work meanwhile. Never `turn release --force` unless the user asks. Never work around it with another tool (raw API, MCP, `RESOLVE_CLI_TURN=off`).
+- `error_code: "moved_under_you"`: somebody (often the user) switched project or timeline; nothing was done. Do not just retry. Read `status`, then go back (`timeline set` / `project open`) or, if what is open is what you should work on, `turn take`.
+- After a `resolve_busy` or a lost turn, read the timeline again: item numbers and frames may be stale.
+- Scripts that use the scripting API directly: `turn run --task "..." -- python3 script.py`.
+- `turn status` shows who has it and who waits.
 
 ## Prerequisites
 - DaVinci Resolve Studio running, Preferences > System > General > External scripting = Local.
@@ -125,7 +135,7 @@ Covers every Resolve call the better-subs-davinci skill makes, so no `run_script
 - `doctor`: checks Python, scripting API, Resolve, ffmpeg, stable-ts. Exit 0 ok, 1 required check failed, 2 Resolve unreachable.
 - `schema list` / `schema show <command...>`: parameters, types, defaults and `mutating` flag of every command.
 - `--dry-run` on every command that changes something: prints the command and its parameters, sends nothing to Resolve (commands with their own check, like `color copy-grade`, keep theirs).
-- Errors with `--json`: `{"error", "error_code", "hint"}`. Exit 1 = bad request or failed call, 2 = Resolve/API unreachable. Codes: `resolve_unavailable`, `api_not_found`, `python_unsupported`, `no_project`, `no_timeline`, `not_found`, `render_failed`, `usage` (wrong or missing option), `bad_track`, `backup_failed` (nothing was changed), `timeout`, `unsupported` (Resolve too old), `would_overwrite`, `import_failed`, `internal` (unexpected exception), `error`.
+- Errors with `--json`: `{"error", "error_code", "hint"}`. Exit 1 = bad request or failed call, 2 = Resolve/API unreachable. Codes: `resolve_unavailable`, `api_not_found`, `python_unsupported`, `no_project`, `no_timeline`, `not_found`, `render_failed`, `usage` (wrong or missing option), `bad_track`, `backup_failed` (nothing was changed), `timeout`, `unsupported` (Resolve too old), `would_overwrite`, `import_failed`, `resolve_busy`, `moved_under_you`, `wait_timeout`, `internal` (unexpected exception), `error`.
 - `render wait JOB_ID [--interval S] [--timeout S]`: blocks until the job completes; progress on stderr, exit 1 if it fails.
 - `timeline insert-title NAME [--kind fusion-title|title|generator|fusion-generator] [--track N] [--at F] [--duration D] [--text T] [--mode compound|native|ripple]`: default `native` (21.1.2+) puts a REAL editable title or generator on any video track at any frame without ripple: inserted past the end, moved into place, markers out there put back; refuses an occupied range (`track_occupied`); takes `--text`. `--mode compound` wraps it in a compound clip instead (only when a compound is wanted: the title is then edited inside it). `--mode ripple` is the raw native insert: Resolve picks the destination itself and a ripple insert can shift or trim OTHER tracks even when locked (observed), so it is verified and rolled back, and refused mid-clip (`insert_would_split`). Pool compounds/Fusion clips (e.g. a background template) go in with `timeline append NAME --track video:N --at F --frames D`; `media clips` now shows each clip's `type`.
 - Hang protection: every command ends with `error_code: "timeout"` (exit 2) if Resolve does not answer in `--call-timeout` seconds (default 120, `status` 20, long commands like project open/import get a multiple, `0` = off, env `RESOLVE_CLI_TIMEOUT`). Commands that edit in several steps (cut, insert-gap, automix, move-items, append, subs apply, decompose, ...) are never cut short, because stopping halfway would leave the timeline half edited: run them with your own time limit in mind, and do not kill them. `doctor` probes Resolve in a killable child process and reports it as hung instead of hanging itself.

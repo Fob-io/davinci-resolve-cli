@@ -1,7 +1,7 @@
 # cli-anything-davinci-resolve
 
 Command-line interface to **DaVinci Resolve Studio** through its Python scripting API.
-Resolve holds all state; the CLI is a thin, stateless layer over the live app.
+Resolve holds all state; the CLI is a thin layer over the live app.
 
 ## Requirements
 - DaVinci Resolve Studio running, with Preferences > System > General > *External scripting using: Local*.
@@ -35,6 +35,9 @@ Anything without a dedicated command: `api search|describe|call` (see SKILL.md).
 `cli-anything-davinci-resolve api call Timeline.GetMarkers`.
 No subcommand starts the REPL. Every command supports `--json` (placed before the group: `--json media tree`).
 Errors exit 1 (2 if Resolve is unreachable) and print `{"error": ..., "error_code": ...}` in JSON mode.
+
+**Several sessions on one Resolve:** only the session that has the turn may change things (`resolve_busy`,
+`turn wait`, `moved_under_you`). How it works: "Sharing one Resolve" in the repository's README.
 
 ## Tests
 ```bash

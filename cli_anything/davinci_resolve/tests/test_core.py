@@ -1087,7 +1087,8 @@ class TestCut:
     def test_needs_yes(self, monkeypatch):
         tl = EditTimeline(self.clips())
         rc, data = invoke(monkeypatch, edit_resolve(tl), "timeline", "cut", "--from", "1", "--to", "2")
-        assert rc == 1 and "--yes" in data["error"] and not tl.log
+        assert rc == 1 and "--yes" in data["error"]
+        assert not [c for c in tl.log if c[0] != "GetName"]  # the traffic light reads names; nothing is changed
 
     def test_unsplit_track_stops_before_removing(self, monkeypatch, tmp_path):
         tl = EditTimeline(self.clips(), split=False)

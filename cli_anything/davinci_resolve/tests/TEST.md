@@ -6,6 +6,16 @@
   - Workflow "ingest to delivery": new scratch project -> setting round-trip -> nested bins -> timeline -> marker add/list/delete -> .drt export -> ffmpeg test clip -> import -> append -> render queue -> real render -> verify file exists, size, ISO-media magic.
   - They use one project, EMPTIED at start and kept afterwards: `cli_anything_test` in the root folder, or the one named by `RESOLVE_CLI_TEST_PROJECT` ("Folder/Name"). The project, folder and page open before are put back at the end.
 
+## The traffic light (`test_turn.py`, unit only, 56 tests)
+In-process with a fake Resolve: take / busy / reads free, expiry (also suspended while a command runs, and counted from its end), dead and reused process numbers, same session after `/clear`, release and force, `--for`, damaged `turn.json`, off switch, state folder variable, queue order, 60 s reservation, `waiting` in results, `moved_under_you` and its ways out, `--dry-run`.
+Every command: each must be in exactly one of read / `MOVES_UI` / `WRITES` / turn (`agent.py`), so **a new command fails the suite until it is sorted**; with another session holding the turn, every writing command must answer `resolve_busy` and no reading one.
+Real processes, loading a fake `DaVinciResolveScript` from a temporary folder: two sessions at once, two commands of one session, killed command, `turn run` with nested, doubly nested and parallel nested commands, killed wrapper, stale token, exit status.
+`conftest.py` gives every test its own state folder and a made-up session, and makes the real `DaVinciResolveScript` unimportable. For the E2E suite it sets `RESOLVE_CLI_TURN=off` (it switches things through the raw API): run it only when no other session is using Resolve.
+
+Run: `python -m pytest cli_anything/davinci_resolve/tests/test_core.py cli_anything/davinci_resolve/tests/test_turn.py`.
+
+**Not verified on a real Resolve:** that `Project.GetUniqueId` and `Timeline.GetUniqueId` are stable across switching and reopening; that our own commands which switch timeline or project leave it settled by the time they return; `turn run`/`take` against a live app; the E2E suite (not run for this change). Not verified either: that `CODEX_THREAD_ID` reaches the commands Codex runs.
+
 ## Version gating and Resolve 21.2.1 (unit only)
 `test_core.py` also covers, with a fake that behaves like the scripting bridge (unknown method = None): version detection (list and string forms) at 21.1.1 / 21.2.0 / 21.2.1 / 22.0, command and option gates, the second guard for a missing method, effects gate (21.1.2), the `internal` error path, command path under `python -m`, schema `min_version`, project library / database fallback in both directions, remote workstations, render settings (never sent unless asked), precision trim and its overwrite refusal (linked items included), decompose, lookups by unique id, bin rename, `--skip-empty`, `timeline import`.
 

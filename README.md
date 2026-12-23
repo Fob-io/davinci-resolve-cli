@@ -9,7 +9,7 @@ by keystrokes on macOS.
 
 It is an agent-native CLI for **DaVinci Resolve Studio**, built on the Python scripting API with the
 [CLI-Anything](https://github.com/HKUDS/CLI-Anything) harness layout (`cli_anything.davinci_resolve`). Resolve holds
-all state; the CLI is a thin, stateless layer. The whole scripting API (~500 methods) stays reachable through
+all state; the CLI is a thin layer that keeps only [who has the turn](#sharing-one-resolve-the-turn). The whole scripting API (~500 methods) stays reachable through
 `api search|describe|call`. See [`SKILL.md`](cli_anything/davinci_resolve/skills/SKILL.md) for the full command
 reference (agent-readable).
 
@@ -22,6 +22,7 @@ reference (agent-readable).
 - [Requirements](#requirements)
 - [Install](#install-any-mac)
 - [First run](#first-run)
+- [Sharing one Resolve: the turn](#sharing-one-resolve-the-turn)
 - [Command reference](cli_anything/davinci_resolve/skills/SKILL.md)
 - [Development](#development)
 - [License](#license)
@@ -144,6 +145,95 @@ cli-anything-davinci-resolve               # REPL
 ```
 `--json` goes **before** the command group (`--json media tree`). Errors exit 1 with `{"error": ...}` in JSON mode.
 Optional subtitle features need `stable_whisper` (checked by `doctor`).
+
+## Sharing one Resolve: the turn
+
+Resolve has one current project and one current timeline for the whole computer. If one session switches timeline
+while another is cutting, the second one cuts in the wrong place. So when several agents, scripts or people use the
+CLI, only one of them at a time may change anything: the one that has **the turn**. There is one turn for the whole app.
+
+```bash
+cli-anything-davinci-resolve turn take --task "red markers"   # optional: the first write takes it anyway
+cli-anything-davinci-resolve marker add 120 --color Red
+cli-anything-davinci-resolve turn release                     # as soon as the job is done
+```
+
+Another session trying to write gets exit status 1, and nothing is done:
+
+```json
+{"error": "Resolve is in use by 'Second cut review' (red markers) for 4 min, last command 20 s ago",
+ "error_code": "resolve_busy", "hint": "Wait with: cli-anything-davinci-resolve turn wait (reading commands work meanwhile)"}
+```
+
+### What needs the turn
+| Kind | Examples | Needs the turn |
+|---|---|---|
+| Reading | `status`, `timeline items`, `media tree`, `timeline dump` | never |
+| Changing what is open or on screen | `timeline set`, `project cd`, `stills album-use`, `storage reveal`, `analysis refresh-luts`, `launch` | yes |
+| Changing anything | everything else, every `api call` (reading ones too) | yes |
+| Reading or writing, by parameter | `timeline playhead [TC]`, `timeline inout [IN OUT]`, `item props [--set]` | only when writing |
+| `--dry-run` | every command that has it | never, except `keys undo\|redo` (their preview opens the Edit page) |
+
+`turn status` shows who has the turn, for what, since when, and who is waiting.
+
+### The rules
+- **Take:** the first command that needs it takes it. `turn take --task "..."` does it earlier and says what for.
+- **Keep:** every command of the holder renews it. While a command that needs the turn runs, it never expires, however
+  long it takes. Two commands of the same session run one at a time.
+- **Lose:** after 10 minutes without commands, or at once if the session's process is gone (`CLAUDE_PID`, or the
+  terminal). With nobody waiting, the next command of the same session simply takes it again.
+- **Wait:** `turn wait [--timeout S]` blocks until it is your turn (an agent runs it in the background and is woken
+  when it ends). It does not take the turn: you have 60 seconds to run a command, then the next in line gets it.
+  Waiting sessions go first, in order of arrival. The holder sees `"waiting": [...]` in its results (on stderr when
+  the result is a list).
+- **Force:** `turn release --force --yes`, only when the user asks. It does not interrupt a command already running:
+  the next one starts after it ends.
+- **Block the others:** `turn take --task "user at work" --for 60` keeps it for 60 minutes without commands. It blocks
+  the *other* sessions: the one that ran it can still write.
+
+### `moved_under_you`: somebody switched things
+Nobody can stop a person with a mouse, but the CLI can notice. It remembers, per session, the project and timeline
+left open by its last command that needed the turn (by unique id, so a rename does not count). If they differ before
+the next such command, nothing is done:
+
+| What you want | Command |
+|---|---|
+| Go back to your timeline | `timeline set NAME` (works only if the project is still yours) |
+| Go back to your project | `project open NAME`, then `timeline set NAME` |
+| Accept what is open now | `turn take` |
+
+Reading commands never update what is remembered, and neither does a failed command (unless nothing was remembered
+yet), so whatever it left switched is caught by the next write. The memory lasts 24 hours and survives expiry,
+`release` and other sessions' turns. A session with nothing remembered writes into whatever is open: **after getting
+the turn, open your project and timeline first.**
+
+### Scripts that use Resolve's API directly
+```bash
+cli-anything-davinci-resolve turn run --task "color match" -- python3 match.py
+```
+holds the turn and the command lock while the script runs, and exits with its status. CLI commands started by the
+script are recognised (through `RESOLVE_CLI_TURN_TOKEN`, which the script must pass on) and do not wait for their
+parent; several of them still run one at a time. Those nested commands skip the `moved_under_you` check, since the
+script may switch timelines itself: the check is made once, when `turn run` starts.
+
+### Who is who
+| Caller | Identity | Title shown |
+|---|---|---|
+| Claude Code | `CLAUDE_CODE_HOST_SESSION_ID` (survives `/clear`), else `CLAUDE_PID` | the session's name |
+| Codex | `CODEX_THREAD_ID` | `codex` and a short id |
+| A terminal | terminal session id | `terminal` and a short id |
+
+Subagents inherit the environment, so they count as their session. A tool that sets none of these and starts every
+command in a new process session is not protected between commands.
+
+### Limits
+- It governs only what goes through this CLI and scripts started with `turn run`. The mouse, Resolve's MCP servers and
+  other scripts are not blocked. `moved_under_you` notices a switched project or timeline, not an edit made by someone
+  else in the same timeline.
+- State is in `~/.cli-anything-davinci-resolve` (`command.lock`, `turn.json`, `turn.lock`). `RESOLVE_CLI_STATE_DIR` moves
+  it: all sessions must use the same folder. If `turn.json` is damaged the turn counts as free, with a warning.
+- `RESOLVE_CLI_TURN=off` turns it off. It is also off where `flock` does not exist (Windows). With a single session you
+  will not notice it.
 
 ## Development
 ```bash

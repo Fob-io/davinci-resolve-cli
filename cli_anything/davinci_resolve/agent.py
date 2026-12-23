@@ -9,7 +9,7 @@ import click
 
 from cli_anything.davinci_resolve.core import doctor as core_doctor
 from cli_anything.davinci_resolve.core import render
-from cli_anything.davinci_resolve.utils import versions
+from cli_anything.davinci_resolve.utils import turn, versions
 
 READ_ONLY = {
     "api describe", "api search", "analysis status", "analysis refresh-luts", "color export-lut", "color groups",
@@ -23,9 +23,64 @@ READ_ONLY = {
     "subs check-voice", "subs generate-status", "subs list", "subs transcribe",
     "timeline dump", "timeline export", "timeline info", "timeline inout", "timeline items", "timeline list", "timeline playhead",
     "timeline set", "timeline tracks", "timeline versions", "marker list", "status", "launch", "repl", "doctor",
-    "schema list", "schema show", "render workstations", "render get-workstation", "timeline by-id", "item by-id",
+    "schema list", "schema show", "turn status", "turn wait", "render workstations", "render get-workstation", "timeline by-id", "item by-id",
     "compound info", "compound markers", "item loudness", "timeline audit-cuts", "fusion dump", "fusion bbox",
 }
+
+
+# The traffic light (utils/turn.py) sorts every command into one of four sets; a test fails if a new one is in none
+# (at run time an unlisted command counts as a write). READ_ONLY above means "changes no project data".
+# MOVES_UI: in READ_ONLY, but changes what is open or on screen for everybody, so it needs the turn.
+MOVES_UI = {
+    "analysis refresh-luts", "launch", "project cd", "storage reveal", "stills album-use", "timeline set",
+}
+# In READ_ONLY, but writing with some parameters: the turn is needed when the predicate is true.
+CONDITIONAL = {
+    "item props": lambda p: bool(p.get("sets")),
+    "timeline inout": lambda p: p.get("mark_in") is not None or p.get("mark_out") is not None or bool(p.get("clear")),
+    "timeline playhead": lambda p: p.get("timecode") is not None,
+}
+WRITES = {
+    "analysis detect-cuts", "api call", "color apply-drx", "color copy-grade", "color group-add",
+    "color group-assign", "color group-clips", "color group-delete", "color group-remove", "color node-set",
+    "color reset", "color set-cdl", "color version-add", "color version-delete", "color version-load",
+    "color version-rename", "compound marker-add", "compound open", "compound rename", "fusion add-comp",
+    "fusion add-tool", "fusion connect", "fusion delete-comp", "fusion delete-tool", "fusion keyframe",
+    "fusion load-comp", "fusion rename-comp", "fusion save-tool", "fusion set-input", "item ai", "item color",
+    "item decompose", "item effects add", "item effects delete", "item effects enable", "item effects move",
+    "item enable", "item fades", "item flags", "item marker-add", "item marker-delete", "item set-end",
+    "item set-start", "item speed", "item take-add", "item take-delete", "item take-finalize", "item take-select",
+    "keys redo", "keys undo", "layout delete", "layout import", "layout load", "layout save", "layout update",
+    "marker add", "marker delete", "marker set-color", "media analyze", "media import", "media marker-add",
+    "media marker-delete", "media new-bin", "media relink", "media rename-bin", "media replace", "media set-color",
+    "media set-metadata", "media set-prop", "project archive", "project delete", "project import", "project mkdir",
+    "project new", "project open", "project rename", "project reopen-last", "project rmdir", "project save",
+    "project set-setting", "project use-database", "render add", "render burnin-load", "render delete",
+    "render preset-delete", "render preset-import", "render preset-load", "render preset-save",
+    "render set-workstation", "render start", "settings preset-apply", "settings preset-delete",
+    "settings preset-save", "settings set", "stills album-create", "stills delete", "stills grab", "stills import",
+    "storage import", "subs apply", "subs cleanup", "subs export-voice", "subs generate", "timeline add-track",
+    "timeline add-transition", "timeline add-transitions", "timeline append", "timeline automix",
+    "timeline copy-mix", "timeline cut", "timeline delete", "timeline delete-clips", "timeline delete-track",
+    "timeline duplicate", "timeline flatten-multicam", "timeline frames", "timeline fusion-clip", "timeline import",
+    "timeline insert", "timeline insert-gap", "timeline insert-title", "timeline move-items", "timeline new",
+    "timeline remove-silence", "timeline rename", "timeline smart-reframe", "timeline snapshot",
+    "timeline track-enable", "timeline track-lock", "timeline track-name",
+}
+TURN_COMMANDS = {"turn status", "turn take", "turn release", "turn wait", "turn run"}
+
+
+def needs_turn(path, params):
+    """Whether `path` run with `params` may only go ahead for the session that has the turn."""
+    if path.startswith("keys "):
+        return True  # even their --dry-run brings Resolve to the front and opens the Edit page
+    if params.get("dry_run"):
+        return False
+    if path in MOVES_UI:
+        return True
+    if path in CONDITIONAL:
+        return CONDITIONAL[path](params)
+    return path not in READ_ONLY
 
 
 def _walk(group, prefix=""):
@@ -129,4 +184,5 @@ def register(cli, run, emit):
         """Block until render job JOB_ID completes; progress goes to stderr. Fails if the job fails."""
         def progress(status):
             click.echo(f"{status.get('JobStatus')} {status.get('CompletionPercentage', 0)}%", err=True)
+            turn.touch()  # the render holds no command lock: polling is what keeps the turn alive
         run(ctx, render.wait, job_id, interval, timeout, progress)
