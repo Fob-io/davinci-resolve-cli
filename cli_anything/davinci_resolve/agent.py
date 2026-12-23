@@ -17,15 +17,14 @@ READ_ONLY = {
     "fusion tools", "item export-frame", "item markers", "item props", "item takes", "layout export", "layout list",
     "media clips", "media markers", "media metadata", "media props", "media transcript", "media tree",
     "project cd", "project databases", "project export", "project folders", "project get-setting", "project info",
-    "project list", "project use-database", "render burnin-presets", "render busy", "render formats", "render jobs",
+    "project list", "render burnin-presets", "render busy", "render formats", "render jobs",
     "render preset-export", "render presets", "render wait", "settings get", "settings presets", "stills albums",
     "stills album-use", "stills export", "stills list", "storage ls", "storage reveal", "storage volumes",
-    "subs check-voice", "subs export-voice", "subs generate-status", "subs list", "subs transcribe",
+    "subs check-voice", "subs generate-status", "subs list", "subs transcribe",
     "timeline dump", "timeline export", "timeline info", "timeline inout", "timeline items", "timeline list", "timeline playhead",
     "timeline set", "timeline tracks", "timeline versions", "marker list", "status", "launch", "repl", "doctor",
     "schema list", "schema show", "render workstations", "render get-workstation", "timeline by-id", "item by-id",
-    "compound info", "compound markers", "item loudness",
-    "api call",  # api call has its own --yes gate for destructive methods
+    "compound info", "compound markers", "item loudness", "timeline audit-cuts", "fusion dump", "fusion bbox",
 }
 
 

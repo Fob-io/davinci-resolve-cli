@@ -12,12 +12,19 @@ import threading
 DEFAULT_TIMEOUT = 120
 # Commands that legitimately run long get a multiple of the base timeout (0 disables it entirely).
 LONG_COMMANDS = {
-    "subs generate": 10, "subs transcribe": 10, "subs export-voice": 10, "subs check-voice": 5,
-    "project open": 3, "project import": 3, "project archive": 5, "media import": 3, "timeline import": 3,
+    "subs transcribe": 10, "subs check-voice": 5, "timeline audit-cuts": 10,
+    "project open": 3, "project reopen-last": 3, "project import": 3, "project archive": 5, "media import": 3, "timeline import": 3,
     "analysis refresh-luts": 5, "render start": 3, "storage import": 3,
 }
-# os._exit skips every finally block, so multi-step mutating commands (locks, scratch timelines, probe appends) are not guarded
-NO_TIMEOUT = {"render wait", "launch", "repl", "timeline insert-title", "timeline append"}
+# The guard ends the process with os._exit, which skips every finally block. A command that changes Resolve in several
+# steps, or that locks, mutes or parks something it must put back, would be left half done: those are not guarded.
+NO_TIMEOUT = {
+    "render wait", "launch", "repl",
+    "timeline insert-title", "timeline append", "timeline cut", "timeline insert-gap", "timeline move-items",
+    "timeline remove-silence", "timeline add-transition", "timeline add-transitions", "timeline copy-mix", "timeline automix",
+    "timeline flatten-multicam", "timeline smart-reframe", "timeline duplicate", "item decompose", "marker set-color",
+    "subs apply", "subs generate", "subs export-voice", "color copy-grade", "color apply-drx", "keys undo", "keys redo",
+}
 QUICK = {"status": 20}  # a plain read: no answer in this time means Resolve is stuck
 
 

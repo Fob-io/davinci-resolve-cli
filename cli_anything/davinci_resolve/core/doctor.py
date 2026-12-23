@@ -6,12 +6,13 @@ import shutil
 import subprocess
 import sys
 
+from cli_anything.davinci_resolve.core.subtitles import NO_CWD, SUBS_PYTHON as _SUBS_PYTHON
 from cli_anything.davinci_resolve.utils import versions
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, connect, script_api_dir
 
 _SCRIPT_LIB = "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/Fusion/fusionscript.so"
 _WHISPER_MODEL = os.path.expanduser("~/.cache/whisper/large-v3-turbo.pt")
-_SUBS_PYTHON = os.path.expanduser("~/venv-subs/bin/python")
+_PACKAGES = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))  # the folder holding cli_anything
 
 
 def _check(name, ok, detail, hint=None, required=True):
@@ -22,7 +23,7 @@ def _stable_ts():
     if importlib.util.find_spec("stable_whisper"):
         return sys.executable
     if os.path.exists(_SUBS_PYTHON):
-        probe = subprocess.run([_SUBS_PYTHON, "-c", "import stable_whisper"], capture_output=True)
+        probe = subprocess.run([_SUBS_PYTHON, "-c", NO_CWD + "import stable_whisper"], capture_output=True)
         if probe.returncode == 0:
             return _SUBS_PYTHON
     return None
@@ -30,8 +31,10 @@ def _stable_ts():
 
 def _probe(timeout=20):
     """Ask Resolve for its status in a child process: a hung Resolve blocks the caller, so it must be killable."""
+    # not `-m`: that would import modules from the current folder before the installed ones
+    code = NO_CWD + "sys.path.append(sys.argv.pop(1))\nfrom cli_anything.davinci_resolve.davinci_resolve_cli import main\nmain()"
     try:
-        out = subprocess.run([sys.executable, "-X", "utf8", "-m", "cli_anything.davinci_resolve", "--json", "--call-timeout", "0", "status"],
+        out = subprocess.run([sys.executable, "-X", "utf8", "-c", code, _PACKAGES, "--json", "--call-timeout", "0", "status"],
                              capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return None

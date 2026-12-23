@@ -23,13 +23,14 @@ def add_job(resolve, target_dir, preset=None, name=None, at_source_resolution=No
             versions.require_option(resolve, "render add", param)
             extra[key] = value
     project = current_project(resolve)
+    target_dir = os.path.abspath(os.path.expanduser(target_dir))
     if not os.path.isdir(target_dir):
         raise ResolveError(f"Target directory not found: {target_dir}")
     if preset and preset not in presets(resolve):
         raise ResolveError(f"Preset '{preset}' not found. Available: {presets(resolve)}")
-    if preset:
-        project.LoadRenderPreset(preset)
-    settings = {"TargetDir": os.path.abspath(target_dir)}
+    if preset and not project.LoadRenderPreset(preset):
+        raise ResolveError(f"LoadRenderPreset('{preset}') failed: no job was queued", code="preset_failed")
+    settings = {"TargetDir": target_dir}
     if name:
         settings["CustomName"] = name
     settings.update(extra)

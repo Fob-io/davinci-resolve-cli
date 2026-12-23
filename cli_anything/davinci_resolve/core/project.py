@@ -72,7 +72,12 @@ def reopen_last(resolve):
             path = json.load(f)["path"]
     except (OSError, ValueError, KeyError):
         raise ResolveError("No project remembered: open one with `project open` first", code="no_last_project")
-    return open_project(resolve, path)
+    try:
+        return open_project(resolve, path)
+    except ResolveError as err:
+        if err.code == "project_not_found" and "/" not in path:
+            err.hint = f"'{path}' was opened by bare name from another folder: use project open \"Folder/{path}\" once"
+        raise
 
 
 _LOAD_ATTEMPTS = 4

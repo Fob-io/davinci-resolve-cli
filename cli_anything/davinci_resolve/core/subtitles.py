@@ -8,6 +8,7 @@ import glob
 import json
 import math
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,8 +24,12 @@ SR = 16000
 MIN_FRAMES = 8
 SRT_PREFIX = "bsd-"
 
-_TRANSCRIBE = """
-import json, sys, stable_whisper
+SUBS_PYTHON = os.path.expanduser("~/venv-subs/bin/python")
+# `python -c` looks for modules in the current folder first: a json.py lying next to the footage would be run
+NO_CWD = "import sys; sys.path[:] = [p for p in sys.path if p]\n"
+
+_TRANSCRIBE = NO_CWD + """
+import json, stable_whisper
 wav, fps, start, model = sys.argv[1], float(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 r = stable_whisper.load_model(model).transcribe(wav, language="it", fp16=False, verbose=None)
 ws = [(w.word.strip(), round(w.start * fps) + start, round(w.end * fps) + start) for s in r.segments for w in s.words]
@@ -93,9 +98,28 @@ def _restore_tracks(resolve, tl, before):
                            code="track_restore_failed")
 
 
+def _keep_render_settings(project):
+    """The API cannot read the render settings, so they are parked in a temporary preset. Returns the function that puts
+    them back: otherwise the next `render add` without --preset would queue an audio-only job in a temporary folder."""
+    name = f"zz_cli_render_{os.getpid()}"
+    saved = project.SaveAsNewRenderPreset(name)
+    chosen = project.GetCurrentRenderFormatAndCodec() or {}
+
+    def restore():
+        back = saved and project.LoadRenderPreset(name)
+        if saved:
+            project.DeleteRenderPreset(name)
+        if not back:
+            project.SetRenderSettings({"ExportVideo": True, "ExportAudio": True})
+            if chosen.get("format") and chosen.get("codec"):
+                project.SetCurrentRenderFormatAndCodec(chosen["format"], chosen["codec"])
+    return restore
+
+
 def _render_track(resolve, tl, track, out):
     """Render only audio track `track` to a WAV (other audio tracks muted meanwhile), then convert."""
     project = current_project(resolve)
+    restore_settings = _keep_render_settings(project)
     count = tl.GetTrackCount("audio")
     before = {i: tl.GetIsTrackEnabled("audio", i) for i in range(1, count + 1)}
     page = resolve.GetCurrentPage()
@@ -146,6 +170,7 @@ def _render_track(resolve, tl, track, out):
     finally:
         if job:
             project.DeleteRenderJob(job)
+        restore_settings()
         resolve.OpenPage(page)
         _restore_tracks(resolve, tl, before)  # after leaving Deliver: enabling a track is ignored there
         shutil.rmtree(target, ignore_errors=True)
@@ -186,10 +211,9 @@ def export_voice(resolve, track=1, out=None, method="auto"):
 
 
 def _python_with_stable_ts():
-    candidates = [os.path.expanduser("~/venv-subs/bin/python"), shutil.which("python3"), sys.executable,
-                  "/opt/homebrew/bin/python3"] + glob.glob(os.path.expanduser("~/**/bin/python"), recursive=False)
+    candidates = (SUBS_PYTHON, shutil.which("python3"), sys.executable, "/opt/homebrew/bin/python3")
     for py in dict.fromkeys(c for c in candidates if c and os.path.exists(c)):
-        if subprocess.run([py, "-c", "import stable_whisper"], capture_output=True).returncode == 0:
+        if subprocess.run([py, "-c", NO_CWD + "import stable_whisper"], capture_output=True).returncode == 0:
             return py
     return None
 
@@ -309,8 +333,41 @@ def _words_from_subs(zone, bs, be):
     return W, names
 
 
+def _rows_of(tl):
+    return [(x.GetStart(), x.GetEnd(), x.GetName()) for x in _subs(tl)]
+
+
+def _placed(now, wanted):
+    """Same subtitles in the same places: SRT times are milliseconds, so an edge may come back one frame off."""
+    return len(now) == len(wanted) and all(
+        abs(a - b) <= 1 and abs(e - f) <= 1 and t.split() == u.split() for (a, e, t), (b, f, u) in zip(now, wanted))
+
+
+def _replace_subs(tl, pool, srt, wanted):
+    """Empty the subtitle track, put `srt` on it and return what is there now; raises unless it is `wanted`.
+    Resolve ignores some of these calls without an error (a dialog is open, the track is locked): only the read-back counts."""
+    present = _subs(tl)
+    if present:
+        tl.DeleteClips(present, False)
+        if _subs(tl):
+            raise ResolveError("Resolve did not delete the subtitles on the track (locked track?)")
+    if wanted:
+        tl.SetTrackEnable("subtitle", 1, True)
+        tl.SetCurrentTimecode(tl.GetStartTimecode())
+        imported = pool.ImportMedia([srt])
+        if not imported:
+            raise ResolveError("Importing the SRT returned nothing")
+        pool.AppendToTimeline([imported[0]])
+    for wait in (0, 0.5, 1, 2):  # give a slow append time to show up before calling it a failure
+        time.sleep(wait)
+        now = _rows_of(tl)
+        if _placed(now, wanted):
+            return now
+    raise ResolveError(f"The subtitle track does not match the plan: {len(now)} subtitles, expected {len(wanted)}")
+
+
 def apply_plan(resolve, plan):
-    """Rebuild the subtitle track. plan: timeline, maxc, ranges [[start,end,[[text,n_words],..]],..],
+    """Rebuild the subtitle track; on any failure the old subtitles go back, nothing is saved and the command fails. plan: timeline, maxc, ranges [[start,end,[[text,n_words],..]],..],
     ext_words [[word,start,end],..]|None, replace, confirmed."""
     tl = current_timeline(resolve)
     project = current_project(resolve)
@@ -376,29 +433,28 @@ def apply_plan(resolve, plan):
         f.write(_srt([(x.GetStart(), x.GetEnd(), x.GetName()) for x in subs], S, fps))
     if not tl.GetTrackCount("subtitle"):
         tl.AddTrack("subtitle")
-    inout, fail = tl.GetMarkInOut(), None
+    old = [(x.GetStart(), x.GetEnd(), x.GetName()) for x in subs]
+    inout = tl.GetMarkInOut()
     try:
-        if subs:
-            tl.DeleteClips(subs, False)
-        tl.SetTrackEnable("subtitle", 1, True)
-        tl.SetCurrentTimecode(tl.GetStartTimecode())
-        imported = pool.ImportMedia([path])
-        if not imported:
-            raise ResolveError("Importing the SRT returned nothing")
-        pool.AppendToTimeline([imported[0]])
-    except Exception as err:  # noqa: BLE001 - roll back to the backup whatever went wrong
-        fail = str(err)
-        if subs:
-            tl.SetCurrentTimecode(tl.GetStartTimecode())
-            restored = pool.ImportMedia([bak])
-            if restored:
-                pool.AppendToTimeline([restored[0]])
-    now = [(x.GetStart(), x.GetEnd(), x.GetName()) for x in _subs(tl)]
-    video = (inout or {}).get("video", {})
-    if "in" in video:
-        tl.SetMarkInOut(video["in"], video["out"])
+        try:
+            now = _replace_subs(tl, pool, path, data)
+        except Exception as err:  # noqa: BLE001 - put the old subtitles back whatever went wrong
+            if _placed(_rows_of(tl), old):
+                raise ResolveError(f"{err}. The subtitles are the ones from before; nothing was saved", code="apply_failed")
+            try:
+                _replace_subs(tl, pool, bak, old)
+            except Exception as again:  # noqa: BLE001
+                raise ResolveError(f"{err}. Putting the old subtitles back failed too ({again}): the project was NOT saved. "
+                                   f"Their backup is {bak}", code="rollback_failed",
+                                   hint=f"Close any dialog in Resolve, then import {shlex.quote(bak)} on the subtitle track")
+            raise ResolveError(f"{err}. The old subtitles were put back; nothing was saved", code="apply_failed")
+    finally:
+        video = (inout or {}).get("video", {})
+        if "in" in video:
+            tl.SetMarkInOut(video["in"], video["out"])
     result = {
-        "ok": fail is None and now == data, "fail": fail, "backup": bak, "srt": path, "count": len(now),
+        "ok": now == data, "backup": bak, "srt": path, "count": len(now),
+        "shifted_by_one": [t for (a, e, t), (b, f, _) in zip(data, now) if (a, e) != (b, f)],
         "gaps": [(now[k][1], now[k + 1][0]) for k in range(len(now) - 1) if now[k][1] != now[k + 1][0]],
         "cut_crossings": [(t, c) for a, e, t in now for c in cuts if a < c < e],
         "long_lines": [t for _, _, t in data if len(t) > maxc],

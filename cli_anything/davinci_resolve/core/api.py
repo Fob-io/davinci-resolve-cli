@@ -8,7 +8,7 @@ import os
 import re
 from functools import lru_cache
 
-from cli_anything.davinci_resolve.core.media import find_bin, walk_clips
+from cli_anything.davinci_resolve.core.media import find_bin, named_clips, only_clip
 from cli_anything.davinci_resolve.core.timeline import find_item, find_timeline
 from cli_anything.davinci_resolve.utils.resolve_backend import (
     ResolveError, current_project, script_api_dir,
@@ -16,10 +16,14 @@ from cli_anything.davinci_resolve.utils.resolve_backend import (
 
 _CLASS = re.compile(r"^class (\w+):\s*$")
 _DEF = re.compile(r"^\tdef (\w+)\(self(?:, )?(.*?)\)(?: -> (.*))?:\s*$")
-# Method-name prefixes that destroy or end something: need --yes.
 COLOR_PAGE_CALLS = {("Graph", "ApplyGradeFromDRX"), ("Graph", "ResetAllGrades"), ("Graph", "ApplyArriCdlLut"),
                     ("TimelineItem", "CopyGrades"), ("TimelineItem", "SetCDL")}
-DESTRUCTIVE = ("Delete", "Remove", "Close", "Quit", "Clear", "Reset", "CopyGrades", "ApplyGradeFromDRX")
+# Method-name prefixes that destroy, replace or end something: need --yes. LoadProject and the library switches close
+# the open project without saving it.
+DESTRUCTIVE = ("Delete", "Remove", "Close", "Quit", "Clear", "Reset", "CopyGrades", "ApplyGradeFromDRX", "DecomposeInPlace",
+               "RippleDelete", "Flatten", "ReplaceClip", "Unlink", "FinalizeTake", "ConvertTimeline", "LoadProject",
+               "LoadCloudProject", "SetCurrentProjectLibrary", "SetCurrentDatabase", "UpdateLayoutPreset", "UpdateRenderPreset",
+               "UpdateProjectSettingsPreset")
 
 
 @lru_cache(maxsize=1)
@@ -66,11 +70,8 @@ def describe(symbol):
 
 
 # ---- receiver and argument resolution ---------------------------------------
-def _find_clip(project, name):
-    clips = [c for c in walk_clips(project.GetMediaPool().GetRootFolder()) if c.GetName() == name]
-    if not clips:
-        raise ResolveError(f"Clip '{name}' not found in the media pool")
-    return clips[0]
+def _find_clip(project, name, bin_path=None):
+    return only_clip(named_clips(project.GetMediaPool(), name, bin_path), name)
 
 
 def receiver(resolve, cls, sel):
@@ -89,7 +90,7 @@ def receiver(resolve, cls, sel):
     if cls == "Folder":
         return find_bin(project.GetMediaPool().GetRootFolder(), sel.get("bin") or "")
     if cls == "MediaPoolItem":
-        return _find_clip(project, sel.get("clip") or "")
+        return _find_clip(project, sel.get("clip") or "", sel.get("bin"))
     if cls == "Timeline":
         return find_timeline(project, sel.get("timeline"))
     if cls == "TimelineItem":

@@ -82,15 +82,20 @@ def _seq(v):
     """A Fusion point/table comes back as {1: x, 2: y} (or {"1": x}); a list or tuple is already a sequence."""
     if isinstance(v, (list, tuple)):
         return list(v)
-    if isinstance(v, dict) and v and all(str(k).isdigit() for k in v):
-        return [v[k] for k in sorted(v, key=lambda k: int(k))]
+    if isinstance(v, dict) and v:
+        try:
+            return [v[k] for k in sorted(v, key=float)]  # keys come back as 1, "1" or 1.0
+        except (TypeError, ValueError):
+            return None
     return None
 
 
 def _same(a, b):
     left, right = _seq(a), _seq(b)
     if left is not None and right is not None:
-        return len(left) == len(right) and all(_same(x, y) for x, y in zip(left, right))
+        # a 2D point set as [x, y] reads back as [x, y, 0]
+        longer = max(left, right, key=len)[min(len(left), len(right)):]
+        return all(_same(x, y) for x, y in zip(left, right)) and len(longer) <= 1 and not any(longer)
     if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
         return abs(a - b) < 1e-6
     return a == b

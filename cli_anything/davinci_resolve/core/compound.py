@@ -1,4 +1,6 @@
 """Compound clips (Resolve 21.2.2 CompoundClip API): read the inner tracks, markers, rename, open as a timeline."""
+import shlex
+
 from cli_anything.davinci_resolve.core.timeline import find_item
 from cli_anything.davinci_resolve.utils import versions
 from cli_anything.davinci_resolve.utils.resolve_backend import ResolveError, current_project
@@ -59,4 +61,4 @@ def open_in_timeline(resolve, timeline, track, item):
         raise ResolveError("OpenInTimeline failed")
     now = project.GetCurrentTimeline()
     return {"opened": c.GetName(), "current_timeline": now.GetName() if now else None,
-            "back": f"timeline set '{previous}'"}
+            "back": f"timeline set {shlex.quote(previous)}"}

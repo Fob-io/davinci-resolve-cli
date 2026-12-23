@@ -114,6 +114,14 @@ def database_use(resolve, name):
     match = [d for d in listed if _db_row(d).get("DbName") == name]
     if not match:
         raise ResolveError(f"Database '{name}' not found. Available: {[_db_row(d).get('DbName') for d in listed]}")
+    project = pm.GetCurrentProject()  # the switch closes it without saving
+    if project is not None:
+        if project.GetName() == "Untitled Project":
+            if project.GetTimelineCount():
+                raise ResolveError("The open project was never saved and has timelines: switching would lose it",
+                                   code="unsaved_project", hint="Save it under a name in Resolve, then retry")
+        elif not pm.SaveProject():
+            raise ResolveError(f"SaveProject failed on '{project.GetName()}': the database was not switched", code="save_failed")
     _ok(getattr(pm, setter)(match[0]), f"{setter}('{name}')")
     return databases(resolve)
 

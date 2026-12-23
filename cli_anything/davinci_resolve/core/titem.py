@@ -412,10 +412,12 @@ def _move_new(tl, moves, before):
     new = {(kind, src): [x for x in tl.GetItemListInTrack(kind, src) or [] if x.GetUniqueId() not in before and not is_transition(x)]
            for kind, src, _ in moves}
     leaving = {x.GetUniqueId() for row in new.values() for x in row}
+    landing = {}  # (type, number): items that will be there, so two sources sent to one track cannot collide either
     for kind, src, dst in moves:
+        there = landing.setdefault((kind, dst), [y for y in tl.GetItemListInTrack(kind, dst) or [] if y.GetUniqueId() not in leaving])
         for x in new[kind, src]:
-            busy = [y for y in tl.GetItemListInTrack(kind, dst) or [] if y.GetUniqueId() not in leaving
-                    and y.GetStart() < x.GetEnd() and y.GetEnd() > x.GetStart()]
+            busy = [y for y in there if y.GetStart() < x.GetEnd() and y.GetEnd() > x.GetStart()]
+            there.append(x)
             if busy:
                 raise ResolveError(f"{kind}:{dst} is taken at frame {x.GetStart():g} by '{busy[0].GetName()}': no item was moved",
                                    code="would_overwrite")

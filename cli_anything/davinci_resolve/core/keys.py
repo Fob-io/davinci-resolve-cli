@@ -108,7 +108,8 @@ def next_action_name(action):
 
 def _possible(action, prefix):
     """(possible, label) for the next undo/redo. Edit > History is the authority (the checked entry is the current state:
-    undo needs an older entry below it, redo a newer one above); the Edit menu entry only when History cannot be read."""
+    undo needs an older entry below it, redo a newer one above); the Edit menu entry only when History cannot be read.
+    With neither readable nothing is sent: it would be pressing keys blind."""
     rows = history()
     current = next((i for i, (_, marked) in enumerate(rows or []) if marked), None)
     if rows and current is not None:
@@ -116,7 +117,10 @@ def _possible(action, prefix):
             return current < len(rows) - 1, rows[current][0]
         return current > 0, rows[current - 1][0] if current > 0 else None
     entry = edit_menu_entry(prefix)
-    return (entry[1] if entry else True), (entry[0] if entry else prefix)
+    if entry is None:
+        raise ResolveError("Neither Edit > History nor the Edit menu can be read: no key was sent", code="menu_unreadable",
+                           hint="Allow this terminal under System Settings > Privacy & Security > Accessibility")
+    return entry[1], entry[0]
 
 
 def _history(resolve, action, steps, dry_run):
@@ -162,7 +166,7 @@ def _history_run(resolve, action, prefix, key, steps, dry_run):
 
 
 def undo(resolve, steps=1, dry_run=False):
-    """Cmd+Z in Resolve, N times. Undoes anything on the stack, also Fabio's manual actions; some changes made through
+    """Cmd+Z in Resolve, N times. Undoes anything on the stack, also actions made by hand in the UI; some changes made through
     the scripting API may not be on it. Read the timeline again afterwards."""
     return _history(resolve, "undo", steps, dry_run)
 
