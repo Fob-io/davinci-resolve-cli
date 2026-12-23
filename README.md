@@ -7,6 +7,9 @@ happened. This CLI turns those chores into single commands with `--json` output 
 moves, and ask for `--yes` before destructive ones. What the API cannot do at all (undo/redo, AI Auto Mix) is driven
 by keystrokes on macOS.
 
+**Measured against Resolve's official MCP** on five editing tasks, both got every run right; in total the CLI was
+15% faster and 5% cheaper, with 18% fewer tool calls ([benchmark and its limits](#task-benchmark)).
+
 **Run several agents on one Resolve.** They take turns instead of cutting in each other's timeline: one works, the
 others wait in the [Green Room](#green-room-many-agents-one-resolve), and you can watch who is on.
 
@@ -67,39 +70,58 @@ xychart-beta
     title "Text the agent reads, in thousands of characters"
     x-axis ["CLI --help path", "CLI SKILL.md", "CLI REFERENCE.md", "MCP tool definitions", "MCP full API stub"]
     y-axis "k chars" 0 --> 180
-    bar [5.4, 4.4, 26.8, 24.5, 174]
+    bar [5.3, 13.8, 26.8, 24.5, 174]
 ```
 
 - The three `--help` pages down to one command (`--help`, `timeline --help`, `timeline add-transitions --help`) are
-  about 5,400 characters.
-- `SKILL.md` is the page an agent reads first. The full `REFERENCE.md` is larger than the MCP's 19 tool definitions
-  and is meant to be searched, not read whole.
+  about 5,300 characters.
+- `SKILL.md`, the page an agent reads first, is about 14,000 characters: the rules and one signature line per editing
+  command. It is generated from the CLI. The full `REFERENCE.md` is meant to be searched, not read whole.
 - The MCP does not need the full stub for every job: one `search_scripting_api` call can return under 1,000 characters.
 
 ### Task benchmark
 
-Both passed every run (15/15 each). Overall cost was about the same (USD 0.83 CLI, 0.86 MCP). The MCP was faster
-in total, used fewer tool calls and read fewer tokens (input and cache, all runs: 0.66M vs 0.98M). The CLI was
-cheaper and faster on the two hardest editing tasks (2 and 3).
+Both passed every run (25/25 each). Summed over all runs, the CLI cost 5% less, took 15% less time, made 18% fewer
+tool calls and wrote 41% fewer tokens. It read 16% more tokens (input and cache: 1.31M vs 1.13M).
 
-Headless Claude Code runs: 5 tasks × 3 repetitions per setup, Sonnet 5.6 at medium effort, on a short test
-timeline. A script compared the timeline (or the answer) with the expected result. Medians of 3 runs, totals in the last row:
+The gain comes from editing chores that have a dedicated command (tasks 2 and 3). For a quick read (task 1) the MCP
+is faster and cheaper, and on tasks 4 and 5 the MCP is cheaper at about the same speed.
+
+50 headless Claude Code runs: 5 tasks × 5 repetitions × 2 setups, Sonnet 5.6 at medium effort, on a short test
+timeline, the two setups alternated in one session. A script compared the timeline (or the answer) with the expected
+result. Medians of 5 runs; the last row is the total of 25 runs.
 
 | Task | Cost (USD) CLI / MCP | Time (s) CLI / MCP | Tool calls CLI / MCP | Output tokens CLI / MCP |
 |---|---|---|---|---|
-| 1. List the clips on V1 | 0.028 / **0.022** | 8.2 / **5.2** | 3 / **2** | 671 / **490** |
-| 2. Crossfade on every cut | **0.040** / 0.061 | **10.5** / 12.0 | **4** / 5 | **712** / 1364 |
-| 3. Open a gap, move everything after it | **0.055** / 0.083 | **10.8** / 15.1 | **4** / 7 | **945** / 1903 |
-| 4. Duplicate keeping only V1 and A1 | **0.046** / 0.047 | 11.6 / **8.8** | 7 / **4** | 1028 / **985** |
-| 5. Silence at head and tail of each clip * | 0.086 / **0.058** | 26.4 / **14.9** | 13 / **4** | 2768 / **1943** |
-| All 15 runs, total | **0.83** / 0.86 | 203 / **172** | 92 / **69** | **18,531** / 20,617 |
+| 1. List the clips on V1 | 0.043 / **0.022** | 7.3 / **5.3** | 2 / 2 | 642 / **490** |
+| 2. Crossfade on every cut | **0.050** / 0.086 | **8.5** / 11.5 | **3** / 6 | **606** / 1343 |
+| 3. Open a gap, move everything after it | **0.054** / 0.081 | **7.9** / 14.8 | **3** / 5 | **682** / 1877 |
+| 4. Duplicate keeping only V1 and A1 | 0.060 / **0.046** | 8.8 / 8.8 | 4 / **3** | **618** / 961 |
+| 5. Silence at head and tail of each clip * | 0.078 / **0.057** | 14.9 / 15.1 | 4 / 4 | **1562** / 1965 |
+| All 25 runs, total | **1.37** / 1.45 | **236** / 277 | **84** / 102 | **19,688** / 33,318 |
+
+```mermaid
+xychart-beta
+    title "Total of 25 runs: time in seconds (lower is better)"
+    x-axis ["CLI", "Official MCP"]
+    y-axis "seconds" 0 --> 300
+    bar [236, 277]
+```
+
+```mermaid
+xychart-beta
+    title "Total of 25 runs: cost in US cents (lower is better)"
+    x-axis ["CLI", "Official MCP"]
+    y-axis "cents" 0 --> 160
+    bar [137, 145]
+```
 
 ```mermaid
 xychart-beta
     title "Median time per task, seconds (lower is better)"
     x-axis ["1 CLI", "1 MCP", "2 CLI", "2 MCP", "3 CLI", "3 MCP", "4 CLI", "4 MCP", "5 CLI", "5 MCP"]
-    y-axis "seconds" 0 --> 30
-    bar [8.2, 5.2, 10.5, 12.0, 10.8, 15.1, 11.6, 8.8, 26.4, 14.9]
+    y-axis "seconds" 0 --> 20
+    bar [7.3, 5.3, 8.5, 11.5, 7.9, 14.8, 8.8, 8.8, 14.9, 15.1]
 ```
 
 ```mermaid
@@ -107,26 +129,22 @@ xychart-beta
     title "Median cost per task, US cents (lower is better)"
     x-axis ["1 CLI", "1 MCP", "2 CLI", "2 MCP", "3 CLI", "3 MCP", "4 CLI", "4 MCP", "5 CLI", "5 MCP"]
     y-axis "cents" 0 --> 12
-    bar [2.8, 2.2, 4.0, 6.1, 5.5, 8.3, 4.6, 4.7, 8.6, 5.8]
+    bar [4.3, 2.2, 5.0, 8.6, 5.4, 8.1, 6.0, 4.6, 7.8, 5.7]
 ```
-
-**What the short guide changed.** The same 15 CLI runs were done once with a single 28,000-character `SKILL.md` and
-once with the short one: cost went from USD 1.12 to 0.83, but total time went from 150 to 203 s and tool calls from
-59 to 92. The CLI itself also changed in between (the turn and its guidance were added), so the difference is not
-only the guide.
 
 Read these numbers with their limits:
 
-- One model, three repetitions, one small timeline. The tasks were chosen by this CLI's author: tasks 2–5 each have a
-  dedicated CLI command, some added shortly before the test.
-- The CLI runs are one day newer than the MCP runs, which were not repeated.
-- The CLI setup pointed the agent to `SKILL.md`; in 6 of 15 runs it also opened `REFERENCE.md`, and in all 15 it
-  used `--help`.
+- One model, five repetitions, one small timeline. The tasks were chosen by this CLI's author: tasks 2–5 each have a
+  dedicated CLI command, some added shortly before the first test.
+- The CLI's guide was rewritten after earlier rounds in which the CLI cost more or was slower than the MCP. The table
+  is the single round run after that change; tasks, prompts, permissions and checker stayed the same.
+- The cost gap is small: the CLI was cheaper in 4 of the 5 repetitions. It was faster and made fewer calls in all 5.
+- 24 of the 25 CLI runs opened `SKILL.md`, 2 also `REFERENCE.md`.
 - Claude Code loaded the MCP tools on demand, so the agent did not read every tool definition up front.
 - Cost is the API list price reported by Claude Code.
-- \* Task 5 is not a clean comparison: the CLI setup could only run the CLI (its attempts to run other programs were
-  denied, and retrying them cost extra calls), while the MCP setup was also allowed `run_script_unsafe` to read the audio. One of its four clips has almost
-  no silence, so only three really test the answer.
+- \* Task 5 is not a clean comparison: the CLI setup could only run the CLI, while the MCP setup was also allowed
+  `run_script_unsafe` to read the audio. One of its four clips has almost no silence, so only three really test the
+  answer.
 
 ## Requirements
 - macOS with **DaVinci Resolve Studio** (external scripting is Studio-only).
